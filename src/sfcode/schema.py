@@ -9,7 +9,8 @@ nested ``Citation`` and the tuple fields come back the same way everywhere.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +61,10 @@ class Chunk:
 
 def chunk_to_dict(chunk: Chunk) -> dict[str, Any]:
     """Return ``chunk`` as a JSON-ready dict: ``citation`` nested, tuples as lists."""
-    raise NotImplementedError
+    data = asdict(chunk)
+    data["heading_path"] = list(chunk.heading_path)  # convert tuple to list for JSON
+    data["labels"] = list(chunk.labels)
+    return data
 
 
 def chunk_from_dict(data: dict[str, Any]) -> Chunk:
@@ -68,7 +72,12 @@ def chunk_from_dict(data: dict[str, Any]) -> Chunk:
 
     ``chunk_from_dict(chunk_to_dict(c)) == c`` for every chunk.
     """
-    raise NotImplementedError
+    fields = dict(data)
+    fields["heading_path"] = tuple(fields["heading_path"])
+    fields["labels"] = tuple(fields["labels"])
+    # **: unpack the nested dict into Citation's keyword arguments
+    fields["citation"] = Citation(**fields["citation"])
+    return Chunk(**fields)
 
 
 def load_chunks(chunks_dir: Path) -> dict[str, Chunk]:
@@ -77,5 +86,22 @@ def load_chunks(chunks_dir: Path) -> dict[str, Chunk]:
     Retrieval, evaluation, answer generation, the API and the UI all use this to look up a
     chunk's text and citation from a ``Hit``. Raises ``ValueError`` when two files hold the
     same ``chunk_id``, which usually means stale chunk files are left in ``chunks_dir``.
-    """
-    raise NotImplementedError
+    Raises ``FileNotFoundError`` when ``chunks_dir`` does not exist, so a wrong ``CHUNKS_DIR``
+    fails loudly instead of returning no chunks."""
+    if not chunks_dir.is_dir():
+        raise FileNotFoundError(
+            f"No chunk folder at {chunks_dir}. Build the chunks first with "
+            "`uv run --env-file .env python -m sfcode.ingest`, or set CHUNKS_DIR in .env."
+        )
+    chunks: dict[str, Chunk] = {}
+    for path in sorted(chunks_dir.rglob("*.jsonl")):
+        # One .jsonl file per source file, one chunk per line.
+        with path.open(encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                chunk = chunk_from_dict(json.loads(line))
+                if chunk.chunk_id in chunks:
+                    raise ValueError(f"Duplicate chunk_id {chunk.chunk_id!r} in {path}")
+                chunks[chunk.chunk_id] = chunk
+    return chunks
