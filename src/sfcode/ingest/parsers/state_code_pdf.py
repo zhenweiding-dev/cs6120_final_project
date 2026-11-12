@@ -138,6 +138,9 @@ class _Clause:
     page: int
     printed: str | None
     paragraphs: list[list[_Line]] = field(default_factory=list)
+    # printed page number of every PDF page the section runs over, for the parts after
+    # the first one, which can start on a later page
+    printed_pages: dict[int, str | None] = field(default_factory=dict)
 
 
 def parse(row: ManifestRow, path: Path) -> Iterator[Chunk]:
@@ -459,6 +462,7 @@ def _clauses(pages: Iterable[_Page]) -> Iterator[_Clause]:
             if previous is None or _starts_paragraph(line, previous):
                 clause.paragraphs.append([])
             clause.paragraphs[-1].append(line)
+            clause.printed_pages.setdefault(line.page, page.printed)
             previous = line
     if clause is not None:
         yield clause
@@ -534,6 +538,28 @@ def _paragraph_text(lines: Sequence[_Line]) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _part_pages(parts: Sequence[str], texts: Sequence[tuple[str, int]], first: int) -> list[int]:
+    """Return the PDF page each part starts on: the page of the paragraph it starts in.
+
+    ``split_long`` returns plain strings, so each part is matched back to the paragraphs
+    in order by its first words. A part that starts inside a paragraph too long for one
+    chunk gets that paragraph's first page. ``first`` (the section's page) is used when
+    nothing matches, as for a section with only a title.
+    """
+    pages = []
+    cursor = 0  # parts are in paragraph order, so search on from the last match
+    for part in parts:
+        # its first paragraph only: split_long joins paragraphs with a line break
+        start = part.split("\n", 1)[0][:40]
+        page = first
+        for i in range(cursor, len(texts)):
+            if start in texts[i][0]:
+                page, cursor = texts[i][1], i
+                break
+        pages.append(page)
+    return pages
+
+
 def _chunks(row: ManifestRow, clauses: Sequence[_Clause]) -> Iterator[Chunk]:
     """Turn numbered sections into chunks.
 
@@ -545,8 +571,10 @@ def _chunks(row: ManifestRow, clauses: Sequence[_Clause]) -> Iterator[Chunk]:
     make_ids = ChunkIdMaker(row.file_id)
     parents: list[tuple[str, str]] = []  # heading-only sections above the current one
     for n, clause in enumerate(clauses):
-        paragraphs = [_paragraph_text(p) for p in clause.paragraphs]
-        paragraphs = [p for p in paragraphs if p]
+        # each paragraph's text with the PDF page of its first line
+        texts = [(_paragraph_text(p), p[0].page) for p in clause.paragraphs]
+        texts = [(text, page) for text, page in texts if text]
+        paragraphs = [text for text, _ in texts]
         # keep only the parents this section is a subsection of
         parents = [p for p in parents if clause.number.startswith(p[0] + ".")]
         following = clauses[n + 1].number if n + 1 < len(clauses) else ""
@@ -558,12 +586,13 @@ def _chunks(row: ManifestRow, clauses: Sequence[_Clause]) -> Iterator[Chunk]:
         parts = split_long(paragraphs) if paragraphs else [clause.title]  # "Reserved."
         ids = make_ids.ids(clause.number, f"p{clause.page}", len(parts))
         heading_path = (*clause.heading_path, *(heading for _, heading in parents))
-        citation = Citation(
-            url=fill_url(row.citation_url_template, pdf_page=clause.page),
-            pdf_page=clause.page,
-            printed_page=clause.printed,
-        )
-        for chunk_id, text in zip(ids, parts, strict=True):
+        pages = _part_pages(parts, texts, clause.page)
+        for chunk_id, text, page in zip(ids, parts, pages, strict=True):
+            citation = Citation(
+                url=fill_url(row.citation_url_template, pdf_page=page),
+                pdf_page=page,
+                printed_page=clause.printed_pages.get(page, clause.printed),
+            )
             yield Chunk(
                 chunk_id=chunk_id,
                 **copied,

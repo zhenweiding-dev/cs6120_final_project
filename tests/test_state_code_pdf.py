@@ -288,6 +288,37 @@ def test_chunks_fields_and_heading_only_parent():
     assert chunks[2].text == "Reserved"  # a section with only a title keeps its title
 
 
+def test_part_pages_follow_the_paragraph_each_part_starts_in():
+    texts = [("First paragraph text.", 10), ("Second one. It goes on.", 11), ("Third.", 12)]
+    parts = ["First paragraph text.\nSecond one.", "It goes on.\nThird."]
+    # the second part starts inside the paragraph that began on page 11
+    assert s._part_pages(parts, texts, first=10) == [10, 11]
+    assert s._part_pages(["Reserved"], [], first=7) == [7]
+
+
+def test_chunks_cite_the_page_each_part_starts_on():
+    needs_tokenizer()
+    long = s._Clause(
+        number="202",
+        title="Definitions",
+        heading_path=("Chapter 2 Definitions",),
+        page=30,
+        printed="2-1",
+        paragraphs=[
+            [line(f"TERM {n}. " + "A defined meaning with several words. " * 30, page=30 + n)]
+            for n in range(4)
+        ],
+        printed_pages={30: "2-1", 31: "2-2", 32: "2-3", 33: "2-4"},
+    )
+    chunks = list(s._chunks(ROW, [long]))
+    assert len(chunks) > 1
+    assert chunks[0].citation.pdf_page == 30
+    later = chunks[-1].citation
+    assert later.pdf_page > 30
+    assert later.printed_page == f"2-{later.pdf_page - 29}"
+    assert later.url == f"https://example.org/page/n{later.pdf_page - 1}"
+
+
 def test_chunks_repeated_number_gets_page_marker():
     needs_tokenizer()
     clauses = [clause("A1.1", "First", "Some text here."), clause("A1.1", "Again", "More.", 20)]
