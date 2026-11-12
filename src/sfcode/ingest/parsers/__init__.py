@@ -35,8 +35,8 @@ Rules shared by all formats (format-specific points are in each module):
 - Not in any chunk: running headers and footers, page numbers, tables of contents,
   indexes, covers and prefaces, text inside figures and figure captions.
 - Line breaks: a line ending in a hyphen followed by a lowercase letter is a broken word
-  (drop the hyphen and join); followed by a digit, the hyphen is part of the text (join
-  and keep it).
+  (drop the hyphen and join); followed by a digit or a capital letter, the hyphen is part
+  of the text (join and keep it).
 - Spaces inserted inside section numbers are removed (``104A .2.7`` -> ``104A.2.7``).
 """
 
