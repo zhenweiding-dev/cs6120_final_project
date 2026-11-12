@@ -1,0 +1,290 @@
+"""Tests for the American Legal HTML parser, on small hand-made pages (no real code text)."""
+
+import pytest
+
+from sfcode.ingest.parsers import amlegal_html, common
+from sfcode.manifest import ManifestRow
+
+# a "[ ← ]" deletion marker as the export writes it
+MARKER = (
+    '<span class="Highlighter-1">[\n\t\t<span style="font-weight: bold;">←</span>\n\t\t]\n\t</span>'
+)
+
+
+def count_words(text):
+    return len(text.split())
+
+
+# count tokens as words, so the tests do not need the bge-m3 tokenizer
+@pytest.fixture(autouse=True)
+def one_token_per_word(monkeypatch):
+    monkeypatch.setattr(amlegal_html, "count_tokens", count_words)
+    monkeypatch.setattr(common, "count_tokens", count_words)
+
+
+def record(number, classes, inner):
+    """One record: ``<div id="rid-0-0-0-<number>" class="<classes>">``."""
+    return f'<div class="{classes}" id="rid-0-0-0-{number}">{inner}</div>'
+
+
+def bold(text):
+    return f'<span style="font-weight: bold;">{text}</span>'
+
+
+def make_row(source_path, file_id="G99.1"):
+    return ManifestRow(
+        source_path=source_path,
+        group="G99",
+        file_id=file_id,
+        status="in_use",
+        batch="1",
+        format="amlegal_html",
+        jurisdiction="SF",
+        doc_type="code",
+        doc_title="Sample Code",
+        version="2025",
+        citation_url_template="https://example.org/code/{rid}",
+    )
+
+
+def parse_page(tmp_path, records, name="sf_sample.html"):
+    """Write the records as one HTML file and parse it."""
+    path = tmp_path / name
+    path.write_text("<html><body>" + "".join(records) + "</body></html>", encoding="utf-8")
+    row = make_row(f"in_use/G99_sample/{name}")
+    if name.startswith("AB-"):
+        row = make_row(f"in_use/G99_sample/administrative_bulletins/{name}", "G99.7")
+    return list(amlegal_html.parse(row, path))
+
+
+def chunk_ids(chunks):
+    ids = []
+    for chunk in chunks:
+        ids.append(chunk.chunk_id)
+    return ids
+
+
+def test_planning_code_section(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Article", "<h2>PREFACE TO THE SAMPLE CODE</h2>"),
+            record(2, "rbox Normal-Level", "<div>Front matter text.</div>"),
+            record(3, "rbox Article", "<h2>ARTICLE 3: SAMPLE PROCEDURES</h2>"),
+            record(4, "rbox Normal-Level", '<div class="ChapAn">Sec. 301. Sample.</div>'),
+            record(5, "Section toc-destination rbox", "<h3>SEC. 301.  REVIEW IN RTO AREAS.</h3>"),
+            record(6, "rbox Normal-Level", '<div class="EdNote">(See Interpretations.)</div>'),
+            record(7, "rbox Normal-Level", "<div>   (a)   Purpose. A sample purpose.</div>"),
+            record(8, "Section-NewOrd toc-destination rbox", "<h3>New Ordinance Notice</h3>"),
+            record(9, "rbox Normal-Level", '<div class="NewOrdPubNote">Publisher note.</div>'),
+            record(
+                10,
+                "rbox Normal-Level",
+                '<div>(b) See Section <link class="Jump" to="x"/>136\n\t\t, as needed.</div>',
+            ),
+            record(11, "rbox Normal-Level", '<div class="History">(Added by Ord. 1-01)</div>'),
+            record(12, "rbox Normal-Level", '<div class="History-Header">AMENDMENT HISTORY</div>'),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:301:0"]
+    chunk = chunks[0]
+    # "RTO" is never in lowercase in the text, so it stays in capitals
+    assert (chunk.section, chunk.section_title) == ("301", "Review in RTO Areas")
+    assert chunk.heading_path == ("Article 3: Sample Procedures",)
+    assert chunk.text == "(a) Purpose. A sample purpose.\n(b) See Section 136, as needed."
+    assert chunk.citation.url == "https://example.org/code/0-0-0-5"
+    assert (chunk.citation.pdf_page, chunk.citation.printed_page) == (None, None)
+    assert (chunk.doc_title, chunk.labels, chunk.tokens) == ("Sample Code", (), 11)
+
+
+def test_building_code_numbered_paragraphs(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox level-Code", "<h1>SAMPLE CODE</h1>"),
+            record(2, "Division toc-destination rbox", "<h4>PREFACE</h4>"),
+            record(3, "rbox Normal-Level", '<div class="Explanation">Remarks are boxed.</div>'),
+            record(4, "rbox Chapter", "<h2>Chapter 1 ADMINISTRATION</h2>"),
+            record(5, "Section toc-destination rbox", "<h5>SECTION 101 – GENERAL</h5>"),
+            record(
+                6, "rbox Normal-Level", '<div class="Explanation">101.10  Revise as follows:</div>'
+            ),
+            record(
+                7,
+                "rbox Normal-Level",
+                f"<div>{bold('101.10')} {MARKER} {bold('Equivalency.')}  A sample rule.</div>",
+            ),
+            record(8, "rbox Normal-Level", "<div>Sample list item</div>"),
+            record(9, "rbox Normal-Level", f"<div>{bold('101.11')} {bold('Scope.')} Text.</div>"),
+            # a numbered provision without a bold title is body text
+            record(10, "rbox Normal-Level", "<div>101.11.1 To do a sample thing.</div>"),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:101.10:0", "G99.1:101.11:0"]
+    first = chunks[0]
+    assert first.section_title == "Equivalency (Revise as follows)"
+    assert first.heading_path == ("Chapter 1 Administration", "Section 101 General")
+    assert first.text == "[←] A sample rule.\nSample list item"
+    assert first.citation.url == "https://example.org/code/0-0-0-7"
+    assert chunks[1].text == "Text.\n101.11.1 To do a sample thing."
+
+
+def test_parent_paragraph_is_in_heading_path_only_without_its_own_chunk(tmp_path):
+    long_body = "It applies here. " * 7  # 21 words, enough for a chunk of its own
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 101A – SAMPLE TITLE</h5>"),
+            record(3, "rbox Normal-Level", f"<div>{bold('101A.4 Effective date.')}</div>"),
+            record(4, "rbox Normal-Level", f"<div>{bold('101A.4.1 Rule.')} It applies.</div>"),
+            record(5, "rbox Normal-Level", f"<div>{bold('101A.5 Scope.')} {long_body}</div>"),
+            record(6, "rbox Normal-Level", f"<div>{bold('101A.5.1 Rule.')} It applies.</div>"),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:101A.4.1:0", "G99.1:101A.5:0", "G99.1:101A.5.1:0"]
+    # 101A.4 is a heading only, so it goes into the heading_path
+    assert chunks[0].heading_path == (
+        "Chapter 1A Sample Administration",
+        "Section 101A Sample Title",
+        "101A.4 Effective date",
+    )
+    # 101A.5 is a chunk of its own, so it is left out
+    assert chunks[2].heading_path == (
+        "Chapter 1A Sample Administration",
+        "Section 101A Sample Title",
+    )
+
+
+def test_repealed_section_repeated_number_and_skipped_parts(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Article", "<h2>ARTICLE 10: SAMPLE LANDMARKS</h2>"),
+            record(2, "Section toc-destination rbox", "<h3>SEC. 102. DEFINITIONS.</h3>"),
+            record(3, "rbox Normal-Level", "<div>In this sample, these words are defined.</div>"),
+            record(4, "Subsection toc-destination rbox", "<h5>A</h5>"),  # a letter heading
+            record(5, "rbox Normal-Level", "<div>Alpha. A sample term.</div>"),
+            record(6, "Section toc-destination rbox", "<h3>SEC. 103. [REPEALED.]</h3>"),
+            record(7, "Section toc-destination rbox", "<h3>APPENDIX A TO ARTICLE 10 - FIRST</h3>"),
+            record(8, "Subsection toc-destination rbox", "<h5>SEC. 1. FINDINGS.</h5>"),
+            record(9, "rbox Normal-Level", "<div>First sample findings.</div>"),
+            record(10, "Section toc-destination rbox", "<h3>APPENDIX B TO ARTICLE 10 - OTHER</h3>"),
+            record(11, "Subsection toc-destination rbox", "<h5>SEC. 1. FINDINGS.</h5>"),
+            record(12, "rbox Normal-Level", "<div>Second sample findings.</div>"),
+            record(13, "rbox Normal-Level", "<div>Editor’s Note:</div>"),
+            record(14, "rbox Normal-Level", "<div>The note goes on here.</div>"),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:102:0", "G99.1:103:0", "G99.1:1:0", "G99.1:1@0-0-0-11:0"]
+    assert chunks[0].text == "In this sample, these words are defined.\nAlpha. A sample term."
+    assert (chunks[1].section_title, chunks[1].text) == ("[Repealed.]", "[Repealed.]")
+    assert chunks[3].heading_path == (
+        "Article 10: Sample Landmarks",
+        "Appendix B to Article 10 Other",
+    )
+    assert chunks[3].text == "Second sample findings."
+
+
+def test_state_code_note_keeps_its_name_in_capitals(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 36 SAMPLE RESIDENTIAL CODE (CRC)</h2>"),
+            record(
+                2,
+                "rbox Normal-Level",
+                '<div><span class="Unchanged">(CRC) APPENDIX BB<br/>SMALL HOUSES</span></div>',
+            ),
+            record(3, "rbox Normal-Level", "<div>This code appendix is not adopted here</div>"),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:(CRC) APPENDIX BB:0"]
+    chunk = chunks[0]
+    assert (chunk.section, chunk.section_title) == ("(CRC) APPENDIX BB", "Small Houses")
+    assert chunk.heading_path == ("Chapter 36 Sample Residential Code (CRC)",)
+    assert chunk.text == "This code appendix is not adopted here"
+
+
+def test_table_rows_and_header_copy(tmp_path):
+    header_copy = (
+        '<div class="xsl-table xsl-table--header"><table><tbody>'
+        "<tr><td>Value</td><td>Charge</td></tr></tbody></table></div>"
+    )
+    body = (
+        '<div class="xsl-table xsl-table--body"><table><tbody>'
+        "<tr><td>Value</td><td>Charge</td></tr>"
+        "<tr><td><div>$1 to $500</div></td><td></td><td>$10</td></tr></tbody></table></div>"
+    )
+    table = f"<div><scrolltable>{header_copy}{body}</scrolltable></div>"
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 110A – CHARGE TABLES</h5>"),
+            record(3, "SubSection toc-destination rbox", "<h5>TABLE 1A-A – PERMIT CHARGES</h5>"),
+            record(4, "rbox Normal-Level", table),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:TABLE 1A-A:0"]
+    chunk = chunks[0]
+    assert chunk.section_title == "Permit Charges"
+    assert chunk.heading_path == ("Chapter 1A Sample Administration", "Section 110A Charge Tables")
+    assert chunk.text == "Value | Charge\n$1 to $500 | $10"
+
+
+def test_explanation_at_the_end_of_a_section_stays_with_it(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 2 SAMPLE GRADING</h2>"),
+            record(2, "SubSection toc-destination rbox", "<h5>SECTION J106 – EXCAVATIONS</h5>"),
+            record(
+                3,
+                "rbox Normal-Level",
+                f'<div class="Explanation">J106.1 Delete all exceptions.{MARKER}</div>',
+            ),
+            record(4, "SubSection toc-destination rbox", "<h5>SECTION J109 – DRAINAGE</h5>"),
+            record(5, "rbox Normal-Level", "<div>Sample drainage text.</div>"),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:J106:0", "G99.1:J109:0"]
+    assert chunks[0].section_title == "Excavations (J106.1 Delete all exceptions)"
+    assert chunks[0].text == chunks[0].section_title  # no body: the title is the text
+    assert chunks[1].section_title == "Drainage"
+
+
+def test_bulletin(tmp_path):
+    header = (
+        '<div class="xsl-table"><table><tbody>'
+        "<tr><td><div><span>NO. AB-999   :</span></div></td><td><div> </div></td></tr>"
+        "<tr><td>DATE   :</td><td>January 1, 2000</td></tr>"
+        "<tr><td>SUBJECT   :</td><td>Sample Subject</td></tr>"
+        "<tr><td>TITLE   :</td><td>Sample Bulletin</td></tr>"
+        "<tr><td>PURPOSE   :</td><td><div>The purpose is a test.</div><div>It has two parts.</div>"
+        "</td></tr></tbody></table></div>"
+    )
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "Section toc-destination rbox", "<h5>AB-999 Sample Bulletin</h5>"),
+            record(2, "rbox Normal-Level", f"<div>{header}</div>"),
+            record(3, "rbox Normal-Level", "<div>Sample procedure</div>"),
+            record(4, "rbox Normal-Level", "<div>1. A sample step.</div>"),
+            record(5, "rbox Normal-Level", "<div>Originally signed by:</div>"),
+            record(6, "rbox Normal-Level", "<div>Sample Person, Director</div>"),
+            record(7, "rbox Normal-Level", '<div class="Data">Attachment A : Sample Form</div>'),
+        ],
+        name="AB-999.html",
+    )
+    assert chunk_ids(chunks) == ["G99.7:AB-999:0"]
+    chunk = chunks[0]
+    assert (chunk.section, chunk.section_title) == (None, None)
+    assert chunk.heading_path == ("Administrative Bulletins",)
+    assert chunk.text == (
+        "SUBJECT: Sample Subject\n"
+        "PURPOSE: The purpose is a test. It has two parts.\n"
+        "Sample procedure\n"
+        "1. A sample step."
+    )
+    assert chunk.citation.url == "https://example.org/code/0-0-0-1"

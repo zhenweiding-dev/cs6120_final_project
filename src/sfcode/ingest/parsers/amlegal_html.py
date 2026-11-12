@@ -34,13 +34,583 @@ Citation: ``url`` fills ``{rid}`` with the record id without the ``rid-`` prefix
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from bs4 import BeautifulSoup, NavigableString, Tag
+
+from sfcode.ingest.parsers.common import (
+    ChunkIdMaker,
+    fill_url,
+    fix_section_spaces,
+    manifest_fields,
+    split_long,
+)
+from sfcode.ingest.tokens import count_tokens
 from sfcode.manifest import ManifestRow
-from sfcode.schema import Chunk
+from sfcode.schema import Chunk, Citation
+
+_RECORD_ID = re.compile(r"^rid-")
+
+_HEADING_LEVELS = {
+    "Article": 1,
+    "Chapter": 1,
+    "level-Part": 2,
+    "Division": 2,
+    "Subarticle": 3,
+    "Section": 4,
+    "Subsection": 5,
+    "SubSection": 5,
+}
+_NOTE_LEVEL = 4
+_NUMBERED_LEVEL = 5
+_HEADING_ONLY_TOKENS = 20
+
+# "New Ordinance Notice" records and the code's cover title
+_SKIPPED_RECORDS = ("Section-NewOrd", "Subsection-NewOrd", "level-Code")
+_NEW_ORDINANCE_NOTICE = "New Ordinance Notice"
+
+_DROPPED_CLASSES = [
+    "History",  # "(Amended by Ord. ...)"
+    "History-Header",
+    "History-Changed",
+    "Changed-History",
+    "Codification-Note",
+    "EdNote",  # "(See Interpretations related to this Section.)"
+    "ChapAn",  # list of the sections in an article
+    "ChapAn-center",
+    "NewOrdNotice",
+    "NewOrdPubNote",
+    "Currency",
+    "Super",  # footnote marks
+]
+
+_BLOCK_TAGS = ["div", "p", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th"]
+
+# a break between table rows that survives collapsing the HTML's whitespace
+_ROW_BREAK = "\x00"
+
+# "[ ← ]": where San Francisco deleted state code text
+_MARKER = re.compile(r"\[\s*←\s*\]")
+_MARKER_TEXT = "[←]"
+
+# "SEC. 311.  PERMIT REVIEW PROCEDURES."
+_SEC_HEADING = re.compile(r"^SEC\.?\s+(?P<number>\d[0-9A-Z.\-]*?)\.?\s+(?P<title>.+)$")
+# "SECTION 101 – GENERAL", "TABLE 1A-A – BUILDING PERMIT FEES"
+_KEYWORD_HEADING = re.compile(
+    r"^(?P<keyword>SECTION|TABLE|FIGURE)\s+(?P<number>[0-9A-Z]+(?:[.\-][0-9A-Z]+)*)"
+    r"\s*[–—-]?\s*(?P<title>.*)$"
+)
+# "APPENDIX J GRADING", "(CRC) APPENDIX BB TINY HOUSES"
+_APPENDIX_HEADING = re.compile(
+    r"^(?P<name>(?:\((?:CRC|CBC)\)\s*)?(?:APPENDIX|CHAPTER)\s+[0-9A-Z]{1,3}"
+    r"(?:\s+TO\s+ARTICLE\s+[0-9.]+)?)(?=[\s(])\s*[–—-]?\s*(?P<title>.*)$"
+)
+# "Chapter 1A SAN FRANCISCO ADMINISTRATION", "ARTICLE 3: ZONING PROCEDURES"
+_LEVEL_HEADING = re.compile(
+    r"^(?P<keyword>Chapter|Division|ARTICLE|PART)\s+(?P<number>[0-9A-Z]+(?:\.[0-9A-Z]+)*)"
+    r"(?P<colon>:?)\s+(?P<title>.+)$"
+)
+_STATE_CODE_NOTE = re.compile(r"^\((?:CRC|CBC)\)\s*(?:APPENDIX|CHAPTER)\s")
+# "101.10 [←] Equivalency. Wherever ..."
+_NUMBERED_PARAGRAPH = re.compile(r"^(?P<number>[0-9A-Z]+(?:\.[0-9A-Z]+)+)\s+(?P<rest>\S.*)$")
+# "101.10 Revise this section as follows:"; some explanations have no number
+_EXPLANATION = re.compile(r"^(?P<number>[0-9A-Z]*\d[0-9A-Z.\-]*)\s+(?P<instruction>.+)$")
+# an explanation in a plain record: "5.106.5.3 Revise this section as follows:"
+_UNMARKED_EXPLANATION = re.compile(r"^\S*\d\S*\s+(?:Revise|Replace|Modify|Add|Delete)\b.*:$")
+# the letter headings that divide the definitions in SEC. 102: "A", "X, Y, Z"
+_LETTER_HEADING = re.compile(r"^[A-Z](?:,\s*[A-Z])*$")
+_EDITORS_NOTE = re.compile(r"^\*?Editor[’']s Notes?:")
+_EDITORS_NOTE_LABEL = re.compile(r"^\*?Editor[’']s Notes?:$")
+
+_SIGNATURE = re.compile(
+    r"^(?:(?:Original(?:ly)?|Revision)\s+)?Signed(?:\s+By)?\s*:|^/signed/", re.IGNORECASE
+)
+_HEADER_KEYS_DROPPED = ("NO.", "DATE", "TITLE")
+_BULLETIN_HEADINGS = ("Administrative Bulletins",)
+
+# lowercase in title case unless first; not "a", which is also a letter ("APPENDIX A")
+_SMALL_WORDS = frozenset(
+    "an and as at but by for from in into nor of on or per than the to via vs with".split()
+)
+_ROMAN_NUMERAL = re.compile(r"^[IVX]+$")
+_WORD = re.compile(r"[A-Za-z][A-Za-z'’]*")
+
+
+@dataclass
+class _Record:
+    """One record of a code file, read into what the parser needs."""
+
+    rid: str
+    kind: str  # "heading", "explanation" or "text"
+    level: int
+    text: str
+    bold: str = ""  # the bold text the record starts with: "101.10 [←] Equivalency."
+
+
+@dataclass
+class _Section:
+    """A heading or numbered paragraph with the body text under it."""
+
+    level: int
+    number: str | None  # the chunk's section; None for a heading without a number
+    title: str
+    label: str  # how the heading appears in heading_path
+    rid: str
+    is_paragraph: bool = False  # "101A.3 Scope.", not a heading record
+    parents: tuple[_Section, ...] = ()
+    paragraphs: list[str] = field(default_factory=list)
+    heading_only: bool = False
 
 
 def parse(row: ManifestRow, path: Path) -> Iterator[Chunk]:
     """Yield the chunks of one American Legal HTML file in document order."""
-    raise NotImplementedError
+    soup = BeautifulSoup(path.read_text(encoding="utf-8"), "lxml")
+    # drop the copy of each table's header rows kept for scrolling
+    for copy in soup.find_all("div", class_="xsl-table--header"):
+        copy.extract()
+    records = soup.find_all("div", id=_RECORD_ID)
+    if Path(row.source_path).name.startswith("AB-"):
+        yield from _bulletin_chunks(row, records)
+    else:
+        code_records = _read_records(records)
+        sections = _sections(code_records)
+        _title_case_headings(sections, _lowercase_words(code_records))
+        yield from _code_chunks(row, sections)
+
+
+def _record_text(record: Tag) -> str:
+    """Return the cleaned text of one record: one line, or one line per table row."""
+    for element in record.find_all(class_=_DROPPED_CLASSES):
+        element.extract()
+    for tag in record.find_all(_BLOCK_TAGS):
+        tag.insert_after(" ")  # keep the words of neighboring blocks apart
+    for table in record.find_all("table"):
+        if table.find_parent("table") is None:  # nested tables are read with their cell
+            rows = _table_rows(table)
+            table.replace_with(_ROW_BREAK + _ROW_BREAK.join(rows) + _ROW_BREAK)
+
+    lines = []
+    for line in record.get_text().split(_ROW_BREAK):
+        line = " ".join(line.split())
+        if line:
+            lines.append(line)
+    text = "\n".join(lines)
+    text = _MARKER.sub(_MARKER_TEXT, text)
+    return fix_section_spaces(text)
+
+
+def _table_rows(table: Tag) -> list[str]:
+    """Return one line per table row, with the non-empty cells joined by `` | ``."""
+    rows = []
+    for row in table.find_all("tr"):
+        cells = []
+        for cell in row.find_all(["td", "th"], recursive=False):
+            text = " ".join(cell.get_text().split())
+            if text:
+                cells.append(text)
+        if cells:
+            rows.append(" | ".join(cells))
+    return rows
+
+
+def _read_records(records: Sequence[Tag]) -> list[_Record]:
+    """Read the records of a code file in order, without the empty and skipped ones."""
+    result = []
+    for record in records:
+        classes = record.get("class", [])
+        skipped = False
+        level = 0
+        for name in classes:
+            if name in _SKIPPED_RECORDS:
+                skipped = True
+            if name in _HEADING_LEVELS:
+                level = _HEADING_LEVELS[name]
+        if skipped:
+            continue
+
+        if level > 0:
+            kind = "heading"
+        elif record.find(class_="Explanation") is not None:
+            kind = "explanation"
+        else:
+            kind = "text"
+        bold = _leading_bold(record)  # before _record_text changes the record
+        text = _record_text(record)
+        if kind == "text" and _UNMARKED_EXPLANATION.match(text):
+            kind = "explanation"
+        if kind == "heading" and text == _NEW_ORDINANCE_NOTICE:
+            continue  # one notice is marked as a Subsection
+        if text:
+            result.append(_Record(record["id"], kind, level, text, bold))
+    return result
+
+
+def _leading_bold(record: Tag) -> str:
+    """Return the bold text at the start of a record, e.g. ``101.10 [←] Equivalency.``."""
+    parts = []
+    for text in record.find_all(string=True):
+        if not text.strip() or _is_bold(text) or text.find_parent(class_="Highlighter-1"):
+            parts.append(text)
+        else:
+            break
+    bold = " ".join("".join(parts).split())
+    return fix_section_spaces(_MARKER.sub(_MARKER_TEXT, bold))
+
+
+def _is_bold(text: NavigableString) -> bool:
+    """Whether ``text`` is inside a tag styled ``font-weight: bold``."""
+    for parent in text.parents:
+        if "font-weight: bold" in parent.get("style", ""):
+            return True
+    return False
+
+
+def _sections(records: Sequence[_Record]) -> list[_Section]:
+    """Group the records of a code file into sections, in document order."""
+    sections: list[_Section] = []
+    open_sections: list[_Section] = []  # the current section and those it is inside
+    section_number = None  # number of the current SECTION, for numbered paragraphs
+    explanation = None
+    in_editors_note = False
+    started = False
+
+    for record in records:
+        if not started:
+            started = _starts_code(record)
+            if not started:
+                continue  # front matter
+        if record.kind == "explanation":
+            explanation = record.text
+            continue
+
+        section = None
+        if record.kind == "heading":
+            if _LETTER_HEADING.match(record.text):
+                continue
+            section = _heading_section(record)
+            if _heading_text(record.text).startswith("SECTION "):
+                section_number = section.number
+            elif record.level <= _NOTE_LEVEL:
+                section_number = None
+        else:
+            section = _paragraph_section(record, section_number)
+
+        if section is None:
+            if _EDITORS_NOTE.match(record.text):
+                # a label alone means the note goes on until the next section
+                in_editors_note = _EDITORS_NOTE_LABEL.match(record.text) is not None
+                continue
+            if in_editors_note or not open_sections:
+                continue
+            current = open_sections[-1]
+            if explanation is not None:
+                _add_explanation(current, explanation)
+                explanation = None
+            current.paragraphs.append(record.text)
+            continue
+
+        in_editors_note = False
+        if explanation is not None:
+            if _explains(explanation, section) or not open_sections:
+                _add_explanation(section, explanation)
+            else:  # "J106.1 Delete all exceptions." at the end of SECTION J106
+                _add_explanation(open_sections[-1], explanation)
+            explanation = None
+        while open_sections and open_sections[-1].level >= section.level:
+            open_sections.pop()
+        section.parents = tuple(open_sections)
+        open_sections.append(section)
+        sections.append(section)
+    return sections
+
+
+def _starts_code(record: _Record) -> bool:
+    """Whether ``record`` is the first heading after the front matter."""
+    if record.kind != "heading" or record.level != 1:
+        return False
+    return record.text.startswith("Chapter ") or record.text.startswith("ARTICLE ")
+
+
+def _heading_text(text: str) -> str:
+    """A heading without its ``[←]`` markers: ``[←] SECTION 4.103 – ...``."""
+    return " ".join(text.replace(_MARKER_TEXT, " ").split())
+
+
+def _heading_section(record: _Record) -> _Section:
+    """Make a section from a heading record or a state code note."""
+    number, title, label = _parse_heading(_heading_text(record.text))
+    level = record.level
+    if level == 0:
+        level = _NOTE_LEVEL
+    return _Section(level, number, title, label, record.rid)
+
+
+def _paragraph_section(record: _Record, section_number: str | None) -> _Section | None:
+    """Make a section from a paragraph that starts one, or return ``None`` for body text."""
+    if _STATE_CODE_NOTE.match(record.text):
+        return _heading_section(record)
+    if section_number is None:
+        return None
+    match = _NUMBERED_PARAGRAPH.match(record.text)
+    if match is None:
+        return None
+    number = match["number"]
+    if number != section_number and not number.startswith(section_number + "."):
+        return None
+    if not record.bold.startswith(number) or not record.text.startswith(record.bold):
+        return None
+
+    title = record.bold.removeprefix(number).strip()
+    marker = ""
+    if title.startswith(_MARKER_TEXT):
+        marker = _MARKER_TEXT + " "
+    title = _clean_title(title)
+    if not title:
+        return None
+    body = record.text.removeprefix(record.bold).strip()
+
+    level = _NUMBERED_LEVEL + number.count(".") - section_number.count(".")
+    section = _Section(level, number, title, f"{number} {title}", record.rid, is_paragraph=True)
+    if body:
+        section.paragraphs.append(marker + body)
+    return section
+
+
+def _parse_heading(text: str) -> tuple[str | None, str, str]:
+    """Split a heading into its number, title and ``heading_path`` label."""
+    match = _SEC_HEADING.match(text)
+    if match:
+        number = match["number"]
+        title = _clean_title(match["title"])
+        return number, title, f"Section {number} {title}"
+
+    match = _KEYWORD_HEADING.match(text)
+    if match:
+        keyword = match["keyword"]
+        number = match["number"]
+        name = f"{keyword.capitalize()} {number}"
+        title = _clean_title(match["title"])
+        if keyword != "SECTION":
+            number = f"{keyword} {number}"  # "TABLE 1A-A": the word is part of the name
+        return number, title, f"{name} {title}".strip()
+
+    match = _APPENDIX_HEADING.match(text)
+    if match:
+        # stays in capitals: the not_accepted_by_state list matches "(CRC) APPENDIX BB"
+        name = " ".join(match["name"].split())
+        title = _clean_title(match["title"])
+        return name, title, f"{name} {title}".strip()
+
+    match = _LEVEL_HEADING.match(text)
+    if match:
+        number = match["number"]
+        title = _clean_title(match["title"])
+        name = f"{match['keyword'].capitalize()} {number}{match['colon']}"
+        return number, title, f"{name} {title}"
+
+    title = _clean_title(text)
+    return None, title, title
+
+
+def _clean_title(text: str) -> str:
+    """Drop ``[←]`` markers, dashes and the final period from a title."""
+    text = text.replace(_MARKER_TEXT, " ")
+    text = " ".join(text.split())
+    return text.strip(" .–—-")
+
+
+def _lowercase_words(records: Sequence[_Record]) -> set[str]:
+    """Return, in lowercase, the words the body text writes with lowercase letters."""
+    words = set()
+    for record in records:
+        if record.kind != "text":
+            continue
+        for word in _WORD.findall(record.text):
+            if word != word.upper():
+                words.add(word.lower())
+    return words
+
+
+def _title_case_headings(sections: Sequence[_Section], words: set[str]) -> None:
+    """Write the titles and ``heading_path`` labels of all sections in title case."""
+    for section in sections:
+        section.title = _title_case(section.title, words)
+        section.label = _title_case(section.label, words)
+
+
+def _title_case(text: str, words: set[str]) -> str:
+    """Write the capitalized words of a heading in title case (``ZONING`` -> ``Zoning``)."""
+
+    def capitalize(match: re.Match[str]) -> str:
+        word = match[0]  # one part of "FIRE-RESISTANCE" or "[DIVISION"
+        if word.lower() in words or len(word) >= 5:
+            return word.capitalize()
+        return word
+
+    result = []
+    previous_is_word = False  # the word before is there and is not a number
+    for word in text.split():
+        core = word.strip("()[],.;:")
+        if word != word.upper() or _has_digit(word) or _ROMAN_NUMERAL.match(core):
+            result.append(word)
+        elif previous_is_word and core.lower() in _SMALL_WORDS:
+            result.append(word.lower())
+        else:
+            result.append(_WORD.sub(capitalize, word))
+        previous_is_word = not _has_digit(word)
+    return " ".join(result)
+
+
+def _has_digit(word: str) -> bool:
+    for character in word:
+        if character.isdigit():
+            return True
+    return False
+
+
+def _explains(explanation: str, section: _Section) -> bool:
+    """Whether an Explanation record is about ``section``, the section right after it."""
+    match = _EXPLANATION.match(explanation)
+    if match is None:
+        return True
+    number = match["number"]
+    if section.number is None:
+        return False
+    return section.number == number or section.number.startswith(number + ".")
+
+
+def _add_explanation(section: _Section, explanation: str) -> None:
+    """Append an Explanation record to the section's title, in parentheses."""
+    number = None
+    instruction = explanation
+    match = _EXPLANATION.match(explanation)
+    if match:
+        number = match["number"]
+        instruction = match["instruction"]
+    instruction = instruction.replace(_MARKER_TEXT, " ")
+    instruction = " ".join(instruction.split()).strip(" :.")
+    if not instruction or instruction.lower() == section.title.lower():
+        return
+    if number is not None and number != section.number:
+        instruction = f"{number} {instruction}"
+    section.title = f"{section.title} ({instruction})"
+    section.label = f"{section.label} ({instruction})"
+
+
+def _code_chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chunk]:
+    """Turn the sections of a code file into chunks."""
+    copied = manifest_fields(row)
+    make_ids = ChunkIdMaker(row.file_id)
+    for n, section in enumerate(sections):
+        has_subsections = n + 1 < len(sections) and sections[n + 1].level > section.level
+        if has_subsections:
+            body_tokens = count_tokens(" ".join(section.paragraphs))
+            if body_tokens < _HEADING_ONLY_TOKENS:
+                section.heading_only = True
+                continue
+
+        parts = split_long(section.paragraphs)
+        if not parts:
+            parts = [section.title]  # "[Repealed.]": the title is all there is
+        number = section.number
+        title = section.title
+        heading_path = _heading_path(section)
+        middle = number
+        if number is None:
+            # no number: the heading goes into heading_path, the file name into the id
+            title = None
+            heading_path = (*heading_path, section.label)
+            middle = Path(row.source_path).stem
+
+        citation = Citation(
+            url=fill_url(row.citation_url_template, rid=section.rid),
+            pdf_page=None,
+            printed_page=None,
+        )
+        ids = make_ids.ids(middle, section.rid.removeprefix("rid-"), len(parts))
+        for chunk_id, text in zip(ids, parts, strict=True):
+            yield Chunk(
+                chunk_id=chunk_id,
+                **copied,
+                section=number,
+                section_title=title,
+                heading_path=heading_path,
+                text=text,
+                citation=citation,
+                labels=(),
+                tokens=count_tokens(text),
+            )
+
+
+def _heading_path(section: _Section) -> tuple[str, ...]:
+    """The labels of the sections above ``section``, outermost first."""
+    labels = []
+    for parent in section.parents:
+        # parents come first, so heading_only is already set
+        if not parent.is_paragraph or parent.heading_only:
+            labels.append(parent.label)
+    return tuple(labels)
+
+
+def _bulletin_chunks(row: ManifestRow, records: Sequence[Tag]) -> Iterator[Chunk]:
+    """Turn one Administrative Bulletin into chunks, split by paragraph."""
+    paragraphs = []
+    for record in records[1:]:
+        header = _header_lines(record)
+        if header is not None:
+            paragraphs.extend(header)
+            continue
+        text = _record_text(record)
+        if _SIGNATURE.match(text):
+            break
+        if text:
+            paragraphs.append(text)
+
+    parts = split_long(paragraphs)
+    rid = records[0]["id"]
+    stem = Path(row.source_path).stem
+    ids = ChunkIdMaker(row.file_id).ids(stem, rid.removeprefix("rid-"), len(parts))
+    citation = Citation(
+        url=fill_url(row.citation_url_template, rid=rid), pdf_page=None, printed_page=None
+    )
+    copied = manifest_fields(row)
+    for chunk_id, text in zip(ids, parts, strict=True):
+        yield Chunk(
+            chunk_id=chunk_id,
+            **copied,
+            section=None,
+            section_title=None,
+            heading_path=_BULLETIN_HEADINGS,
+            text=text,
+            citation=citation,
+            labels=(),
+            tokens=count_tokens(text),
+        )
+
+
+def _header_lines(record: Tag) -> list[str] | None:
+    """Read a bulletin's header table as ``KEY: value`` lines, or return ``None``."""
+    rows = record.find_all("tr")
+    if not rows or not _cell_text(rows[0]).startswith("NO."):
+        return None
+    lines = []
+    for row in rows:
+        cells = row.find_all(["td", "th"], recursive=False)
+        if len(cells) < 2:
+            continue
+        key = _cell_text(cells[0]).rstrip(" :")
+        value = _cell_text(cells[1])
+        if not value or key.startswith(_HEADER_KEYS_DROPPED):
+            continue
+        lines.append(fix_section_spaces(f"{key}: {value}"))
+    return lines
+
+
+def _cell_text(cell: Tag) -> str:
+    """The text of a table cell or row, with the HTML's spacing collapsed."""
+    for tag in cell.find_all(_BLOCK_TAGS):
+        tag.insert_after(" ")
+    return " ".join(cell.get_text().split())
