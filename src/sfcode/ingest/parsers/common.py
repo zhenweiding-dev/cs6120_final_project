@@ -89,6 +89,18 @@ def _cut(text: str, boundary: re.Pattern[str]) -> list[str]:
     return pieces
 
 
+def part_pages(parts: Sequence[str], paragraphs: Sequence[tuple[str, int]]) -> list[int]:
+    """Return the page each part of ``split_long`` starts on, from ``(text, page)`` paragraphs."""
+    pages = []
+    index = 0  # parts are in order, so the search goes on from the last match
+    for part in parts:
+        start = part.split("\n")[0][:40]  # split_long joins paragraphs with a line break
+        while index < len(paragraphs) - 1 and start not in paragraphs[index][0]:
+            index += 1
+        pages.append(paragraphs[index][1])
+    return pages
+
+
 # A hyphen at the end of a line after a letter or digit, with any spaces around the break.
 _LINE_END_HYPHEN = r"(?<=\w)-[ \t]*\n[ \t]*"
 _BROKEN_WORD = re.compile(_LINE_END_HYPHEN + r"(?=[a-z])")
@@ -116,6 +128,12 @@ def fix_section_spaces(text: str) -> str:
     ``104A .2.7`` becomes ``104A.2.7`` and ``Section 136 ,`` becomes ``Section 136,``.
     """
     return _SECTION_SPACE.sub("", text)
+
+
+def paragraph_text(lines: Sequence[str]) -> str:
+    """Join the lines of one paragraph into one line, mending words broken at line ends."""
+    text = join_broken_lines("\n".join(lines))
+    return " ".join(text.split())
 
 
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")

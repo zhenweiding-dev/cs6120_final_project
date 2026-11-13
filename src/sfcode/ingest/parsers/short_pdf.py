@@ -27,8 +27,9 @@ from sfcode.ingest.parsers.common import (
     ChunkIdMaker,
     fill_url,
     fix_section_spaces,
-    join_broken_lines,
     manifest_fields,
+    paragraph_text,
+    part_pages,
     split_long,
 )
 from sfcode.ingest.tokens import count_tokens
@@ -262,8 +263,7 @@ def _paragraph(lines: Sequence[_Line]) -> _Paragraph:
     texts = []
     for line in lines:
         texts.append(line.text)
-    text = join_broken_lines("\n".join(texts))
-    text = " ".join(text.split())
+    text = paragraph_text(texts)
     return _Paragraph(fix_section_spaces(text), lines[0].page)
 
 
@@ -315,12 +315,14 @@ def _chunks(
 ) -> Iterator[Chunk]:
     """Split the paragraphs of one section, or of a whole file without sections, into chunks."""
     texts = []
+    starts = []  # (text, page) of each paragraph
     for paragraph in paragraphs:
         texts.append(paragraph.text)
+        starts.append((paragraph.text, paragraph.page))
     parts = split_long(texts)
     if not parts:
         return
-    pages = _part_pages(parts, paragraphs)
+    pages = part_pages(parts, starts)
     if heading_page is not None:
         pages[0] = heading_page  # a heading at the bottom of a page, its text on the next
     middle = number
@@ -345,15 +347,3 @@ def _chunks(
             labels=(),
             tokens=count_tokens(text),
         )
-
-
-def _part_pages(parts: Sequence[str], paragraphs: Sequence[_Paragraph]) -> list[int]:
-    """Return the PDF page each part starts on, from the paragraph its first line is in."""
-    pages = []
-    index = 0
-    for part in parts:
-        start = part.split("\n")[0][:40]
-        while index < len(paragraphs) - 1 and start not in paragraphs[index].text:
-            index += 1
-        pages.append(paragraphs[index].page)
-    return pages
