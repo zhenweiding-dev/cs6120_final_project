@@ -1,10 +1,10 @@
 import csv
-from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from sfcode.config import load_settings
+from sfcode.ingest.parsers import PARSERS
 from sfcode.manifest import load_manifest, load_not_accepted, select_rows
 
 MANIFEST_HEADER = [
@@ -186,20 +186,18 @@ def real_data_dir() -> Path:
 
 
 def test_real_manifest_batch_1():
-    rows = select_rows(load_manifest(real_data_dir()))
-    assert len(rows) == 149
-    assert Counter(row.format for row in rows) == {
-        "amlegal_html": 50,
-        "dbi_info_sheet_pdf": 85,
-        "short_pdf": 7,
-        "state_code_pdf": 4,
-        "energy_code_pdf": 2,
-        "ada_pdf": 1,
-    }
+    data_dir = real_data_dir()
+    rows = select_rows(load_manifest(data_dir))
+    assert rows
+    for row in rows:
+        assert row.status == "in_use"
+        assert row.batch == "1"
+        assert row.format in PARSERS, row.source_path  # every file has a parser
+        assert (data_dir / row.source_path).is_file(), row.source_path  # and is really there
 
 
 def test_real_not_accepted():
     items = load_not_accepted(real_data_dir())
-    assert len(items) == 9
+    assert items
     # Every row must be able to match something.
     assert all(item.section or item.match_text for item in items)

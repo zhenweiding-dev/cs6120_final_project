@@ -10,7 +10,6 @@ import sfcode
 BATCH_1_FORMATS = {
     "amlegal_html",
     "ada_pdf",
-    "short_pdf",
     "state_code_pdf",
     "energy_code_pdf",
     "dbi_info_sheet_pdf",

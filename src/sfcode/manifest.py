@@ -26,7 +26,7 @@ class ManifestRow:
     source_path: str  # path relative to DATA_DIR: "in_use/<group folder>/.../<file>"
     group: str  # regulation group "G01" to "G16"; "S03" on the American Legal export row
     file_id: str  # e.g. "G04.3"; several files can share one (a multi-volume set, a series)
-    status: str  # "in_use" files are read; "source" files (the originals) never are
+    status: str  # "in_use" files are read; "source" (the originals) and "reference" files never are
     batch: str  # "1" for the first batch, "later" for the rest, empty when not in use
     format: str  # selects the parser, see sfcode.ingest.parsers.PARSERS
     jurisdiction: str  # "CA" state, "SF" city, "US" federal
