@@ -110,8 +110,8 @@ def test_parse_args_defaults_to_all_formats():
 
 
 def test_parse_args_format_is_repeatable():
-    args = ingest._parse_args(["--format", "short_pdf", "--format", "ada_pdf"])
-    assert args.format == ["short_pdf", "ada_pdf"]
+    args = ingest._parse_args(["--format", "state_code_pdf", "--format", "ada_pdf"])
+    assert args.format == ["state_code_pdf", "ada_pdf"]
 
 
 def test_parse_args_rejects_unknown_format():

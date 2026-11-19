@@ -45,7 +45,7 @@ def test_only_advisories_have_the_label(chunks_by_id):
         assert (chunk.labels == ("advisory_nonbinding",)) == is_advisory, chunk.chunk_id
         if is_advisory:
             advisories += 1
-    assert 200 <= advisories <= 230
+    assert 200 <= advisories <= 230  # chunk_spec: about 218 Advisory paragraphs
 
 
 def test_continued_advisory_joins_the_first_part(chunks_by_id):
@@ -63,4 +63,4 @@ def test_a_second_advisory_under_one_number_gets_its_page(chunks_by_id):
     for chunk_id in chunks_by_id:
         if chunk_id.startswith("G12.1:Advisory ") and "@" in chunk_id:
             repeats.add(chunk_id.split(":")[1])
-    assert len(repeats) == 11
+    assert len(repeats) == 11  # the 11 repeats the module docstring lists

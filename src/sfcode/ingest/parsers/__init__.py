@@ -47,7 +47,6 @@ from sfcode.ingest.parsers import (
     amlegal_html,
     dbi_info_sheet_pdf,
     energy_code_pdf,
-    short_pdf,
     state_code_pdf,
 )
 from sfcode.ingest.parsers.common import Parser
@@ -55,7 +54,6 @@ from sfcode.ingest.parsers.common import Parser
 PARSERS: dict[str, Parser] = {
     "amlegal_html": amlegal_html.parse,
     "ada_pdf": ada_pdf.parse,
-    "short_pdf": short_pdf.parse,
     "state_code_pdf": state_code_pdf.parse,
     "energy_code_pdf": energy_code_pdf.parse,
     "dbi_info_sheet_pdf": dbi_info_sheet_pdf.parse,
