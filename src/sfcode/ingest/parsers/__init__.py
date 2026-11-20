@@ -22,7 +22,7 @@ Rules shared by all formats (format-specific points are in each module):
   with ``section`` and ``section_title`` set to ``None``.
 - ``chunk_id`` is ``<file_id>:<middle>:<part from 0>``. The middle is the section number
   when there is one. Without one, it is the file's own identifier: the file name without
-  its extension, and without the ``IS_`` prefix for information sheets (``IS_M-06.pdf`` ->
+  its extension, and without the ``IS_`` prefix for information sheets (``IS_M-06.md`` ->
   ``G13.3:M-06:0``, ``AB-020.html`` -> ``G13.7:AB-020:0``). It depends only on
   ``row.source_path``; parts count up from 0 through the whole file.
   When a section number repeats within one file (the Planning Code appendices restart at
@@ -45,7 +45,7 @@ from __future__ import annotations
 from sfcode.ingest.parsers import (
     ada_pdf,
     amlegal_html,
-    dbi_info_sheet_pdf,
+    dbi_info_sheet_md,
     energy_code_pdf,
     state_code_pdf,
 )
@@ -56,5 +56,5 @@ PARSERS: dict[str, Parser] = {
     "ada_pdf": ada_pdf.parse,
     "state_code_pdf": state_code_pdf.parse,
     "energy_code_pdf": energy_code_pdf.parse,
-    "dbi_info_sheet_pdf": dbi_info_sheet_pdf.parse,
+    "dbi_info_sheet_md": dbi_info_sheet_md.parse,
 }
