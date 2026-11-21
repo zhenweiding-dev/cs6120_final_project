@@ -8,7 +8,7 @@ block, header fields are ``LABEL: text`` paragraphs, and only the outermost sect
 
 Splitting: one chunk per ``##`` section; the header fields and any text before the first
 ``##`` form the first chunk. The heading goes into ``heading_path`` and ``text`` holds the
-body, one line per paragraph or list item. A section over 512 tokens is split at line
+body, one line per paragraph or list item. A section over 1024 tokens is split at line
 boundaries, every part keeping the same headings. A heading with nothing under it (a group
 title such as ``GENERAL INFORMATION:``) is a chunk whose text is the heading. On numbered
 sheets every chunk after the first starts its ``heading_path`` with the ``SECTIONS

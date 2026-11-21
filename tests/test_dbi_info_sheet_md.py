@@ -47,14 +47,14 @@ def test_faq_question_is_the_heading_and_the_title_is_left_out(chunks_by_file):
 
 
 def test_long_section_is_split_with_the_same_heading(chunks_by_file):
-    question = "4. What information does the screening form ask for?"
+    section = "2. Required Title 24 CEC and SFGBC Compliance Documentation:"
     parts = []
-    for chunk in chunks_by_file[FAQ]:
-        if chunk.heading_path == (question,):
+    for chunk in chunks_by_file["IS_M-06.md"]:
+        if chunk.heading_path[-1:] == (section,):  # last heading; the first is the REFERENCE
             parts.append(chunk)
     assert len(parts) >= 2
     for chunk in parts:
-        assert chunk.tokens <= 512
+        assert chunk.tokens <= 1024
 
 
 def test_all_sheets_have_clean_chunks_and_unique_ids(chunks_by_file):
@@ -63,6 +63,6 @@ def test_all_sheets_have_clean_chunks_and_unique_ids(chunks_by_file):
     for chunks in chunks_by_file.values():
         for chunk in chunks:
             assert "<!--" not in chunk.text and "## " not in chunk.text, chunk.chunk_id
-            assert 0 < chunk.tokens <= 512, chunk.chunk_id
+            assert 0 < chunk.tokens <= 1024, chunk.chunk_id
             ids.add(chunk.chunk_id)
     assert len(ids) == sum(len(chunks) for chunks in chunks_by_file.values())

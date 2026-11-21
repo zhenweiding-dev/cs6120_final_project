@@ -10,15 +10,15 @@ citation URL, manifest fields) are in ``common.py``; do not add helpers to this 
 
 Rules shared by all formats (format-specific points are in each module):
 
-- One chunk per lowest-level numbered section. A section over 512 tokens is split at
+- One chunk per lowest-level numbered section. A section over 1024 tokens is split at
   paragraph or subsection boundaries (``(a)``, ``1.``); every part keeps the same
   ``section`` and titles, and the last part of ``chunk_id`` counts up from 0. A single
-  paragraph over 512 tokens (the state code definitions in Section 202 run to about 70k
-  tokens) is split again at sentence or line boundaries. No chunk exceeds 512 tokens.
+  paragraph over 1024 tokens (the state code definitions in Section 202 run to about 70k
+  tokens) is split again at sentence or line boundaries. No chunk exceeds 1024 tokens.
 - A heading whose own body is under 20 tokens and that has subsections is not a chunk; it
   goes into the ``heading_path`` of the next chunk. A short section without subsections is
   still a chunk (e.g. a one-line "This appendix is not adopted in San Francisco").
-- Files without numbered sections are split by paragraph, at most 512 tokens per chunk,
+- Files without numbered sections are split by paragraph, at most 1024 tokens per chunk,
   with ``section`` and ``section_title`` set to ``None``.
 - ``chunk_id`` is ``<file_id>:<middle>:<part from 0>``. The middle is the section number
   when there is one. Without one, it is the file's own identifier: the file name without
