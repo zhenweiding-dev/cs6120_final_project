@@ -32,18 +32,21 @@ def _starting(chunks, text):
 
 
 def test_item_split_over_two_chunks_keeps_its_numbers(volumes):
-    first = _starting(volumes["F"], "4. Demand control ventilation devices.")
-    rest = _starting(volumes["F"], "G. The CO_2 sensor(s) reading")
-    assert first.section == rest.section == "120.1(d)"
-    assert first.heading_path[-1] == "120.1(d)4 Demand control ventilation devices"
-    assert rest.heading_path[-2:] == ("120.1(d)4 Demand control ventilation devices", "120.1(d)4G")
-    assert (first.citation.pdf_page, first.citation.printed_page) == (224, "208")
+    first = _starting(volumes["F"], "12. Air filtration.")
+    rest = _starting(volumes["F"], "D. Air filter pressure drop.")
+    assert first.section == rest.section == "150.0(m)"
+    assert first.heading_path[-1] == "150.0(m)12 Air filtration"
+    assert rest.heading_path[-2:] == (
+        "150.0(m)12 Air filtration",
+        "150.0(m)12D Air filter pressure drop",
+    )
+    assert (first.citation.pdf_page, first.citation.printed_page) == (415, "399")
 
 
 def test_split_table_repeats_its_caption_and_header_row(volumes):
     pieces = []
     for chunk in volumes["F"]:
-        if chunk.text.startswith("TABLE 150.1-A "):
+        if chunk.text.startswith("TABLE 140.3-B "):
             pieces.append(chunk)
     assert len(pieces) >= 2
     first_rows = pieces[0].text.split("\n")

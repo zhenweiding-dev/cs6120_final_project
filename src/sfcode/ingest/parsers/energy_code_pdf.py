@@ -16,7 +16,8 @@ come from the PDF bookmarks (``JA4.1.2.1``). Some printed page numbers are wrong
 
 Both volumes:
 
-- A parent section whose own text is under 20 tokens only names its subsections.
+- A parent section whose own text is under 20 tokens is no chunk: its heading and that
+  text go into the ``heading_path`` of its subsections.
 - Items in a section (``1.``, ``A.``, ``i.``, ``a.``) are numbered by marker style and
   indentation, three levels deep at most (``180.2(b)1Ai``). Chunks hold whole items where
   they fit and add the items they start in to ``heading_path`` (``150.0(m)13 Space …``).
@@ -28,7 +29,7 @@ Both volumes:
 - Each definition is a chunk named by its term. Terms indented under a lead-in ending with
   a colon (``Museum Areas include the following:``) stay with it, so no chunk ends on it.
 - Sub- and superscripts are written ``CO_2`` and ``ft^2``; six drawn equations are written
-  out by hand.
+  out by hand. A hyphen at a line end stays when the volume writes the pair with one.
 - Dropped: dot-leader contents lines, figure captions, the text inside figures and the
   ``NOTE: Authority:`` paragraph that ends each section.
 """
@@ -48,6 +49,8 @@ from pdfplumber.table import Table
 
 from sfcode.ingest.parsers.common import (
     ChunkIdMaker,
+    HyphenCounts,
+    count_hyphens,
     fill_url,
     fix_section_spaces,
     manifest_fields,
@@ -84,14 +87,15 @@ _TOP_BAND = 0.12  # the header rule is in the top 12% of the page
 _BOTTOM_BAND = 0.8  # the footer rule is in the bottom 20%
 _PARAGRAPH_GAP = 6.5  # lines of a paragraph are 2 to 5 points apart, paragraphs 7 or more
 _HEADING_ONLY_TOKENS = 20  # a section with less text than this and subsections is no chunk
-_LIMIT = 512  # tokens per chunk, the default of split_long
+_LIMIT = 1024  # tokens per chunk, the default of split_long
 _FIGURE_HEIGHT = 100  # points: a figure's frame is taller than this
 _WHITE = 0.99  # a colour component this light is white
 _HIDDEN_SIZE = 3  # points: smaller text is invisible on the page
 _SHIFT = 2  # points a same-size letter sits off its word's first letter to be a script
 _SCRIPT_REACH = 8  # points: a line of scripts is this close to the line it belongs to
 _SCRIPT_RATIO = 0.8  # letters smaller than this share of the line's size are scripts
-_WORD_GAP = 2  # points between letters that start a new word when rebuilding a line
+_WORD_GAP = 1.5  # points between letters that start a new word (page 453 spaces words 1.8 apart)
+_SCRIPT_GAP = 2  # the same inside a run of scripts, whose commas sit closer: "T_condenser,db"
 _INDENT_STEP = 18  # each level is indented 18 points more
 _INDENT_SLACK = 4  # points: lines of one level start within this of each other
 _MAX_LEVELS = 3  # item levels used to split and to name a chunk's place: "180.2(b)2Ai"
@@ -156,10 +160,12 @@ _CITED_SECTION = re.compile(
 _EQUATION_HEADS = ("EQUATION", "Equation", "Where", "WHERE")
 # a page ending mid-sentence: "… employee of the", "… ECC-", "… required by 42", "… Standards,"
 _OPEN_END = re.compile(r"[A-Za-z0-9,/(\-–]$")
+# "… from Equation 150.0-C or" / "Equation 150.0-D." on the next page (421): a reference
+_EQUATION_REF = re.compile(r"^Equation \S+[.,;]$")
 _LABELS = ("Figure ", "Equation ")  # one-line labels of figures and equations end without a period
 _BLANK_PAGE = "(This page intentionally left blank"
 _CAPTION = re.compile(r"^(?:\(?CONTINUED\)?:?\s*)?TABLE ", re.IGNORECASE)  # "Table 110.2-A-1 …"
-_AUTHORITY = "NOTE: AUTHORITY:"
+_AUTHORITY = "NOTE: AUTHORITY"  # "NOTE: Authority: …" and "Note: Authority cited: …"
 # declaration forms: their tables are blank fields ("Name/Title (please print) | Signature")
 _BLANK_FORMS = ("JA6.3.4", "JA18.5")
 
@@ -176,6 +182,7 @@ class _Line:
     row: bool = False  # a table row, its cells joined by " | "
     table: int = 0  # which table a row belongs to: page * 100 + its place on the page
     x0: float = 0  # left edge of the line
+    italic: bool = False  # every letter italic: table captions are set in italics
 
 
 @dataclass
@@ -221,10 +228,12 @@ def parse(row: ManifestRow, path: Path) -> Iterator[Chunk]:
     with pdfplumber.open(path) as pdf:
         lines = _read_pages(pdf, _CONTENT_PAGES[path.name], path.name)
         marks = {} if main else _bookmarks(pdf)
+    # how the whole volume spells each hyphenated pair, to mend words broken at line ends
+    counts = count_hyphens("\n".join(line.text for line in lines if not line.row))
     if main:
-        sections = _main_sections(lines)
+        sections = _main_sections(lines, counts)
     else:
-        sections = _appendix_sections(lines, marks)
+        sections = _appendix_sections(lines, marks, counts)
     grid = {} if main else _grid(lines)
     yield from _chunks(row, sections, main, grid)
 
@@ -314,10 +323,10 @@ def _page_lines(page: Page, number: int) -> list[_Line]:
         if size < _HIDDEN_SIZE:
             continue  # 1-point text nobody can read: the "2F" footnote reference on page 548
         bold, all_bold = _bold_run(text, chars)
+        italic = all("Italic" in char["fontname"] for char in chars if not char["text"].isspace())
         text = _with_scripts(chars, text)
-        lines.append(
-            _Line(text, number, line["top"], line["bottom"], size, bold, all_bold, x0=line["x0"])
-        )
+        top, bottom, x0 = line["top"], line["bottom"], line["x0"]
+        lines.append(_Line(text, number, top, bottom, size, bold, all_bold, x0=x0, italic=italic))
     lines = _without_figure_text(page, lines)
     lines.sort(key=attrgetter("top"))  # stable: the rows of a table keep their order
     return lines
@@ -385,11 +394,12 @@ def _with_scripts(chars: Sequence[dict], text: str) -> str:
         if here == "_" and not based:
             here = ""  # a subscript needs a letter before it: page 518 prints "2." in 8 points
         based = based or not small
-        if previous is not None and char["x0"] - previous["x1"] > _WORD_GAP and here == mark:
+        gap = char["x0"] - previous["x1"] if previous is not None else 0
+        if here == mark and gap > (_SCRIPT_GAP if here else _WORD_GAP):
             out.append(" ")
         if here and here != mark:
             out.append(here)
-        elif not here and mark and char["x0"] - previous["x1"] > _WORD_GAP:
+        elif not here and mark and gap > _WORD_GAP:
             out.append(" ")
         out.append(char["text"])
         mark = here
@@ -404,7 +414,7 @@ def _text_lines(page: Page) -> list[dict]:
     own. A line made only of small letters goes into the full-size line next to it that it
     overlaps; a wider line tolerance would instead join 110 / 258 pairs of real lines.
     """
-    lines = page.extract_text_lines()
+    lines = page.extract_text_lines(x_tolerance=_WORD_GAP)
     sizes = []
     for line in lines:
         letters = [char["size"] for char in line["chars"] if not char["text"].isspace()]
@@ -566,7 +576,7 @@ def _is_section_heading(line: _Line) -> bool:
     return line.all_bold and _SECTION_SIZE <= line.size < _TOP_SIZE
 
 
-def _main_sections(lines: Sequence[_Line]) -> list[_Section]:
+def _main_sections(lines: Sequence[_Line], counts: HyphenCounts) -> list[_Section]:
     """Group the main volume into sections and their ``(a)`` subsections, in order."""
     sections: list[_Section] = []
     top = ""  # "SUBCHAPTER 7 …" or "ARTICLE 1 …"
@@ -593,7 +603,7 @@ def _main_sections(lines: Sequence[_Line]) -> list[_Section]:
         # appendices 1-A and 1-B list documents, not running text
         prose = section is None or not section.number.startswith("1-")
         end = _paragraph_end(lines, index, prose)
-        paragraph = _paragraph(lines[index:end])
+        paragraph = _paragraph(lines[index:end], counts)
         title = line.bold  # the bold words after a "(c) " marker
         index = end
         if current is None or _dropped(paragraph.text):
@@ -663,7 +673,9 @@ def _bookmarks(pdf: pdfplumber.PDF) -> dict[int, list[_Mark]]:
     return marks
 
 
-def _appendix_sections(lines: Sequence[_Line], marks: dict[int, list[_Mark]]) -> list[_Section]:
+def _appendix_sections(
+    lines: Sequence[_Line], marks: dict[int, list[_Mark]], counts: HyphenCounts
+) -> list[_Section]:
     """Group the appendix volume into the sections its bookmarks name, in order."""
     lines = list(lines)  # a heading line that runs into its text is rewritten below
     sections: list[_Section] = []
@@ -692,7 +704,7 @@ def _appendix_sections(lines: Sequence[_Line], marks: dict[int, list[_Mark]]) ->
             if lines[later].page == page and _find_mark(lines[later], pending) is not None:
                 end = later
                 break
-        paragraph = _paragraph(lines[index:end])
+        paragraph = _paragraph(lines[index:end], counts)
         index = end
         if current is not None and not _dropped(paragraph.text):
             current.paragraphs.append(paragraph)
@@ -717,7 +729,10 @@ def _is_heading_of(line: _Line, mark: _Mark) -> bool:
         )
     numbered = _NUMBERED.match(line.text)
     if numbered:
-        return numbered["number"].replace(" ", "") == mark.number
+        # the number of a heading is bold; page 225 starts a line of text with the
+        # reference "JA7.8.3.1 and streamlined approval …"
+        number = numbered["number"].replace(" ", "")
+        return number == mark.number and line.bold.replace(" ", "").startswith(number)
     # the number is not printed: compare the line with the bookmark title
     printed = _letters(line.text)
     if printed == _letters(mark.title):
@@ -828,10 +843,23 @@ def _paragraph_end(lines: Sequence[_Line], start: int, prose: bool = True) -> in
                 break
         elif line.top - previous.bottom > _PARAGRAPH_GAP or _ITEM.match(line.text):
             break
-        elif _is_caption(lines, end):
+        elif _is_caption(lines, end) or _caption_edge(lines, start, end):
             break
         end += 1
     return end
+
+
+def _caption_edge(lines: Sequence[_Line], start: int, index: int) -> bool:
+    """Whether an italic "TABLE …" caption starts or ends between ``index`` and the line before.
+
+    Page 513 prints TABLE 160.3-A right under item 3 and two paragraphs explaining the table
+    right under it, all closer than paragraphs; the caption alone is in italics.
+    """
+    line, previous = lines[index], lines[index - 1]
+    if line.italic and _TABLE_ID.match(line.text) and not previous.italic:
+        return True
+    first = lines[start]
+    return first.italic and bool(_TABLE_ID.match(first.text)) and not line.italic
 
 
 def _cut_off(lines: Sequence[_Line], index: int) -> bool:
@@ -846,7 +874,9 @@ def _cut_off(lines: Sequence[_Line], index: int) -> bool:
         return False
     if line.bold or line.text.startswith(_BLANK_PAGE):
         return False
-    if _TABLE_ID.match(line.text) or _EQUATION_LINE.match(line.text):
+    if _TABLE_ID.match(line.text):
+        return False
+    if _EQUATION_LINE.match(line.text) and not _EQUATION_REF.match(line.text):
         return False
     return not _is_caption(lines, index)
 
@@ -861,18 +891,22 @@ def _is_caption(lines: Sequence[_Line], index: int) -> bool:
     return False
 
 
-def _paragraph(lines: Sequence[_Line]) -> _Paragraph:
-    """Join lines into one paragraph, mending words broken at line ends."""
+def _paragraph(lines: Sequence[_Line], counts: HyphenCounts) -> _Paragraph:
+    """Join lines into one paragraph, mending words broken at line ends.
+
+    A hyphen at a line end stays when the volume writes the pair with a hyphen, or writes
+    it neither way ("forward-" / "biased"): 113 of the main volume's 116 are compounds.
+    """
     texts = []
     for line in lines:
         texts.append(line.text)
-    text = fix_section_spaces(paragraph_text(texts))
+    text = fix_section_spaces(paragraph_text(texts, counts, keep_unknown=True))
     return _Paragraph(text, lines[0].page, lines[0].table, lines[0].bold, x0=lines[0].x0)
 
 
 def _dropped(text: str) -> bool:
     """Figure captions and the legal authority note at the end of each section."""
-    # "NOTE: Authority:" and, 15 times, "Note: Authority:"
+    # "NOTE: Authority:", 15 times "Note: Authority:", twice "Note: Authority cited:"
     return text.upper().startswith(_AUTHORITY) or bool(_FIGURE.match(text))
 
 
@@ -892,15 +926,12 @@ def _chunks(
         _carry_captions(section)
         _number_items(section, grid)
     _move_tables(sections)
+    leads = _short_parents(sections)
     for section in sections:
-        texts = []
-        has_table = False
-        for paragraph in section.paragraphs:
-            texts.append(paragraph.text)
-            has_table = has_table or bool(paragraph.table)
-        short = count_tokens(" ".join(texts)) < _HEADING_ONLY_TOKENS
-        if section.parent and short and not has_table:
-            continue
+        if section.parent and section.heading in leads:
+            continue  # its short text goes into the heading_path of its subsections
+        # "RA3.4.4 HVAC System Verification Procedures" is followed by its short text
+        heading_path = tuple(leads.get(heading, heading) for heading in section.heading_path)
         parts = _parts(section.paragraphs)
         if not parts:
             parts = [_Part(section.title, section.page, ())]  # "RESERVED": the title is all
@@ -919,12 +950,34 @@ def _chunks(
                 **copied,
                 section=section.number,
                 section_title=section.title,
-                heading_path=(*section.heading_path, *part.where),
+                heading_path=(*heading_path, *part.where),
                 text=part.text,
                 citation=citation,
                 labels=(),
                 tokens=count_tokens(part.text),
             )
+
+
+def _short_parents(sections: Sequence[_Section]) -> dict[str, str]:
+    """Map the heading of each parent whose own text is short to the heading with that text.
+
+    A section with subsections and under 20 tokens of its own is no chunk; its subsections
+    carry the text instead: "RA3.4.4 HVAC System Verification Procedures: This section
+    defines procedures for field verification of installed HVAC systems." A text that only
+    repeats a heading (JA5 prints its title again in 12 points) is left out.
+    """
+    leads = {}
+    for section in sections:
+        texts = []
+        has_table = False
+        for paragraph in section.paragraphs:
+            texts.append(paragraph.text)
+            has_table = has_table or bool(paragraph.table)
+        text = " ".join(texts)
+        if section.parent and not has_table and count_tokens(text) < _HEADING_ONLY_TOKENS:
+            echo = _letters(section.heading).startswith(_letters(text)) or _NUMBERED.match(text)
+            leads[section.heading] = section.heading if echo else f"{section.heading}: {text}"
+    return leads
 
 
 def _carry_captions(section: _Section) -> None:
