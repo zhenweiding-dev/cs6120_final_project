@@ -102,7 +102,7 @@ def test_split_long_with_the_real_tokenizer():
 
     assert len(parts) > 1
     for part in parts:
-        assert count_tokens(part) <= 512
+        assert count_tokens(part) <= 1024
     assert " ".join(parts).split() == paragraph.split()
 
 

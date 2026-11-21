@@ -28,7 +28,7 @@ type Parser = Callable[[ManifestRow, Path], Iterator[Chunk]]
 _CUTS = (re.compile(r"(?<=[.!?])\s+|\n\s*"), re.compile(r"\s+"))
 
 
-def split_long(paragraphs: Sequence[str], limit: int = 512) -> list[str]:
+def split_long(paragraphs: Sequence[str], limit: int = 1024) -> list[str]:
     """Group consecutive paragraphs into parts of at most ``limit`` tokens.
 
     Parts break at paragraph or subsection boundaries; tokens are counted with

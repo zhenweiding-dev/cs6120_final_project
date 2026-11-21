@@ -1,6 +1,6 @@
 """Token counting shared by all parsers.
 
-Every parser counts with this one function, so the 512-token split limit and the
+Every parser counts with this one function, so the 1024-token split limit and the
 ``Chunk.tokens`` field mean the same thing for every format.
 """
 

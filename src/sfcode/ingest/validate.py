@@ -5,7 +5,7 @@ Checks done by ``validate``:
 - required fields are not empty: ``doc_title``, ``text`` and ``citation.url``;
   ``section`` and ``section_title`` are either both set or both ``None`` (files without
   numbered sections);
-- ``tokens`` is at most 512;
+- ``tokens`` is at most 1024;
 - ``chunk_id`` is unique across all chunks, not only within one file;
 - ``labels`` only contains values from ``LABELS``.
 """
@@ -16,7 +16,7 @@ from collections.abc import Iterable, Iterator
 
 from sfcode.schema import LABELS, Chunk
 
-MAX_TOKENS = 512
+MAX_TOKENS = 1024
 
 
 def validate(chunks: Iterable[Chunk]) -> list[str]:
