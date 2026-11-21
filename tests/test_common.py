@@ -6,6 +6,7 @@ import pytest
 from sfcode.ingest.parsers import common
 from sfcode.ingest.parsers.common import (
     ChunkIdMaker,
+    count_hyphens,
     fill_url,
     fix_section_spaces,
     join_broken_lines,
@@ -128,6 +129,15 @@ def test_part_pages_give_the_page_of_the_paragraph_a_part_starts_in():
 )
 def test_join_broken_lines(text, joined):
     assert join_broken_lines(text) == joined
+
+
+def test_join_broken_lines_follows_the_spelling_in_the_file():
+    counts = count_hyphens("a fire-resistance rating\nthe maximum\ndisplace-ment, displacement")
+    assert join_broken_lines("fire-\nresistance", counts) == "fire-resistance"  # hyphen in file
+    assert join_broken_lines("maxi-\nmum", counts) == "maximum"  # one word in the file
+    assert join_broken_lines("displace-\nment", counts) == "displacement"  # 1 vs 1: no hyphen
+    assert join_broken_lines("real-\ntime", counts) == "realtime"  # neither spelling
+    assert join_broken_lines("real-\ntime", counts, keep_unknown=True) == "real-time"
 
 
 @pytest.mark.parametrize(
