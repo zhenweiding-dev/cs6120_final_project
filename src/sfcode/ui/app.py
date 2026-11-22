@@ -319,7 +319,8 @@ def main() -> None:
     """Draw the chat; Streamlit runs this again after every new question."""
     import streamlit as st
 
-    st.set_page_config(page_title="SF Building Code Assistant")
+    # the tab icon is a Material icon, which the browser loads from Google's font servers
+    st.set_page_config(page_title="SF Building Code Assistant", page_icon=":material/text_compare:")
     st.html(f"<style>{STYLE_FILE.read_text(encoding='utf-8')}</style>")
     if st.session_state.pop("report_sent", False):  # pop: read the flag and remove it
         st.toast("Thanks, the report was saved.")
