@@ -1,0 +1,110 @@
+/* Styles for the chat page and the source popups; app.py adds this file to every page. */
+
+/* colors of the popups and citation links; the dark set follows the system setting,
+   like Streamlit's own theme */
+:root {
+  --pop-bg: #fff;
+  --pop-fg: #2f2d2b;
+  --muted: #666;
+  --line: #e6e6e6;
+  --border: #ddd;
+  --link: #1a73e8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --pop-bg: #2b2a28;
+    --pop-fg: #e8e6e3;
+    --muted: #a8a5a0;
+    --line: #44423f;
+    --border: #55524e;
+    --link: #7ab4ff;
+  }
+  .pop::backdrop { background: rgba(0, 0, 0, 0.4) !important; }
+}
+
+/* Streamlit's chat input: lighter border, no shadow, no red focus ring */
+[data-testid="stChatInput"] > div {
+  background: transparent !important;
+  border: 1px solid rgba(128, 128, 128, 0.35) !important;
+  box-shadow: none !important;
+}
+[data-testid="stChatInput"] > div:focus-within {
+  border-color: rgba(90, 130, 190, 0.7) !important;
+}
+
+/* "[n]" in an answer: a button that looks like a link */
+.cite {
+  border: none;
+  background: none;
+  color: var(--link);
+  cursor: pointer;
+  padding: 0 1px;
+  font: inherit;
+}
+.cite:hover { text-decoration: underline; }
+
+/* the popup of one source */
+.pop {
+  width: min(680px, 92vw);
+  max-height: 75vh;
+  overflow: auto;
+  padding: 0 22px 14px;
+  background: var(--pop-bg);
+  color: var(--pop-fg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  line-height: 1.5;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+.pop::backdrop { background: rgba(0, 0, 0, 0.12); }
+.pop a { color: var(--link); }
+.pop p { margin: 0 0 0.6em; }
+
+/* heading: kind line, title and close button; stays on top while the text scrolls */
+.pop-head {
+  position: sticky;
+  top: 0;
+  background: var(--pop-bg);
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 14px 0 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.pop-head .ttl { flex: 1; }
+.pop-head .kind { color: var(--muted); font-size: 0.85em; }
+.close {
+  border: none;
+  background: none;
+  font-size: 1.3em;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+/* list items: the marker in its own column, wrapped lines line up with the text */
+.li { display: flex; gap: 0.5em; margin: 0 0 0.45em; }
+.li .m { flex: 0 0 auto; min-width: 1.4em; }
+
+/* tables drawn from "a | b | c" lines */
+.tbl {
+  overflow-x: auto;
+  margin: 0.4em 0 0.8em;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.tbl table { border-collapse: collapse; font-size: 0.9em; }
+.tbl td { border: 1px solid var(--line); padding: 4px 8px; vertical-align: top; }
+
+/* footer: full path on the left, date, page and link on the right */
+.pop-foot {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 8px;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.pop-foot .li { margin-bottom: 0.15em; }
+.pop-foot .meta { text-align: right; margin-top: 8px; }
