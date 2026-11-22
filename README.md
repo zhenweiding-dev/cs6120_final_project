@@ -48,9 +48,11 @@ src/sfcode/
   retrieval/
     base.py                Hit, the Retriever interface and the text every method indexes
   api/
-    app.py                 POST /ask: answer, citations, refused and the cited chunks
+    app.py                 POST /ask: answer, citations, refused and the cited chunks;
+                           POST /feedback: appends wrong-answer reports to build/feedback.jsonl
   ui/
-    app.py                 Streamlit chat page; each [n] in a reply opens its source in a popup
+    app.py                 Streamlit chat page; each [n] in a reply opens its source in a popup,
+                           and a flag under each reply sends a wrong-answer report
     style.css              styles of the chat page and the popups
 tests/
 ```

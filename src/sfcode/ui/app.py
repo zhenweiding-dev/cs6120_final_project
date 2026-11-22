@@ -7,7 +7,8 @@ Run from the repository root while the API is running::
 Each question is sent alone: one retrieval and one answer, without the earlier questions.
 The answer is shown as Markdown. A source opens in a popup built from plain HTML and the
 browser's ``popover`` attribute, because Streamlit's own dialogs only open from buttons,
-which cannot sit inside text. The page runs no JavaScript.
+which cannot sit inside text. Under each reply, a flag button opens a dialog for reporting a
+wrong answer. The page runs no JavaScript.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ _MARKER = re.compile(r"(?:•|o|-|\d+\.|[A-Za-z]\.|[ivx]{2,}\.|\([a-z0-9]+\))(?=
 _STARTS = {"•", "o", "-", "1.", "a.", "A.", "i.", "I.", "(1)", "(a)", "(A)", "(i)"}
 _CITE = re.compile(r"\[(\d+)\]")  # "[3]" in the answer
 _BULLETS = ("•", "◦", "▪")  # bullet for each depth of the footer path
+# labels of a heading that is really an information sheet's reference list
+_LIST_LABELS = ("REFERENCE:", "REFERENCES:", "SECTIONS INVOLVED:")
 # who issued a group's documents, where the title says only "Information Sheet G-25: ..."
 _ISSUERS = {"G13": "SF Department of Building Inspection"}
 # what kind of document the rest are, by jurisdiction and doc_type
@@ -41,9 +44,15 @@ _KINDS = {
 
 
 def title_parts(source: dict[str, Any]) -> list[str]:
-    """Return the doc title, each parent heading and the section line of one cited chunk."""
+    """Return the doc title, each parent heading and the section line of one cited chunk.
+
+    Numbered information sheets carry their whole REFERENCE or SECTIONS INVOLVED list as the
+    first heading; it is not a heading, so it is left out.
+    """
     section = f"{source['section']} {source['section_title']}" if source["section"] else None
-    parts = [source["doc_title"], *source["heading_path"], section]
+    # startswith accepts a tuple: True if the heading starts with any of the labels
+    headings = [h for h in source["heading_path"] if not h.upper().startswith(_LIST_LABELS)]
+    parts = [source["doc_title"], *headings, section]
     return [part for part in parts if part]  # skip None and empty parts
 
 
@@ -234,6 +243,45 @@ def answer_markdown(reply: dict[str, Any], key: str) -> str:
     return _CITE.sub(cite, html.escape(reply["answer"], quote=False))
 
 
+def send_feedback(question: str, reply: dict[str, Any], comment: str) -> str | None:
+    """Send one wrong-answer report to the API; return an error message, or ``None`` if saved."""
+    import httpx
+
+    report = {
+        "question": question,
+        "answer": reply["answer"],
+        "citations": reply["citations"],
+        "refused": reply["refused"],
+        "comment": comment,
+    }
+    try:
+        httpx.post(f"{API_URL}/feedback", json=report, timeout=10).raise_for_status()
+    except httpx.HTTPError as error:
+        return f"The report was not saved: {error}."
+    return None
+
+
+def report_dialog(question: str, reply: dict[str, Any]) -> None:
+    """Open a dialog where the reader says what is wrong with one reply and sends it."""
+    import streamlit as st
+
+    # the decorator turns show() into a modal dialog; calling it opens the dialog
+    @st.dialog("Report a wrong answer")
+    def show() -> None:
+        """Draw the dialog; sending closes it and thanks the reader."""
+        # the same input as the chat: Enter or the arrow sends, and it cannot send empty text
+        comment = st.chat_input("What is wrong with this answer?")
+        if comment and comment.strip():  # Shift+Enter can send only line breaks; skip those
+            error = send_feedback(question, reply, comment.strip())
+            if error:
+                st.error(error)
+                return
+            st.session_state["report_sent"] = True
+            st.rerun()  # rerun the whole page, which closes the dialog
+
+    show()
+
+
 def ask_api(question: str) -> dict[str, Any]:
     """Send one question to the API; return its JSON, or ``{"error": ...}`` if that fails."""
     import httpx  # imported here so CI, which does not install the ui group, can import us
@@ -248,18 +296,23 @@ def ask_api(question: str) -> dict[str, Any]:
     return response.json()
 
 
-def show_reply(reply: dict[str, Any], key: str) -> None:
-    """Draw one reply inside its chat message; ``key`` keeps popup ids unique on the page."""
+def show_reply(reply: dict[str, Any], key: str, question: str) -> None:
+    """Draw one reply and its action bar; ``key`` keeps popup ids and buttons unique."""
     import streamlit as st
 
     if "error" in reply:
         st.error(reply["error"])
-    elif reply["refused"]:
+        return
+    if reply["refused"]:
         st.warning("The indexed documents do not hold enough evidence to answer this question.")
     else:
         st.markdown(answer_markdown(reply, key), unsafe_allow_html=True)
         sources = reply["sources"]
         st.html("".join(popup_html(f"{key}-{n}", n, s) for n, s in enumerate(sources, start=1)))
+    if st.button(
+        "", icon=":material/flag:", key=f"flag-{key}", type="tertiary", help="Report a wrong answer"
+    ):
+        report_dialog(question, reply)
 
 
 def main() -> None:
@@ -268,6 +321,8 @@ def main() -> None:
 
     st.set_page_config(page_title="SF Building Code Assistant")
     st.html(f"<style>{STYLE_FILE.read_text(encoding='utf-8')}</style>")
+    if st.session_state.pop("report_sent", False):  # pop: read the flag and remove it
+        st.toast("Thanks, the report was saved.")
     st.title("SF Building Code Assistant")
     # session_state keeps the chat between reruns, one list per browser tab
     messages = st.session_state.setdefault("messages", [])
@@ -276,17 +331,17 @@ def main() -> None:
             if message["role"] == "user":
                 st.markdown(message["content"])
             else:
-                show_reply(message["content"], key=f"m{i}")
+                show_reply(message["content"], key=f"m{i}", question=messages[i - 1]["content"])
 
     question = st.chat_input("Ask anything about SF and California building codes")
-    if not question:
+    if not question or not question.strip():  # nothing, or only spaces and line breaks
         return
     with st.chat_message("user"):
         st.markdown(question)
     with st.chat_message("assistant"):
         with st.spinner("Searching and answering..."):
             reply = ask_api(question)
-        show_reply(reply, key=f"m{len(messages) + 1}")  # the index it gets once appended
+        show_reply(reply, key=f"m{len(messages) + 1}", question=question)  # index once appended
     messages.append({"role": "user", "content": question})
     messages.append({"role": "assistant", "content": reply})
 

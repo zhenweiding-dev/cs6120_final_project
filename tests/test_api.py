@@ -1,5 +1,7 @@
 """Tests for the API: a few hand-made chunks, and the real chunks when they are built."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -50,6 +52,16 @@ def test_reply_has_the_three_fields_and_the_cited_chunks_in_order():
 def test_question_with_no_matching_word_is_refused():
     data = TestClient(create_app(CHUNKS)).post("/ask", json={"question": "zzz"}).json()
     assert data == {"answer": "", "citations": [], "refused": True, "sources": []}
+
+
+def test_feedback_is_appended_to_the_file(tmp_path):
+    client = TestClient(create_app(CHUNKS, feedback_file=tmp_path / "feedback.jsonl"))
+    report = {"question": "q", "answer": "a [1]", "citations": ["G13.3:S-01:0"], "refused": False}
+    assert client.post("/feedback", json=report | {"comment": "Wrong sheet."}).status_code == 200
+    assert client.post("/feedback", json=report | {"comment": ""}).status_code == 422
+    lines = (tmp_path / "feedback.jsonl").read_text().splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["comment"] == "Wrong sheet."
 
 
 def test_real_chunks():

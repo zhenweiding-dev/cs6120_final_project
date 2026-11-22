@@ -9,6 +9,8 @@
   --line: #e6e6e6;
   --border: #ddd;
   --link: #1a73e8;
+  --send-bg: #3d3b39;
+  --send-fg: #fff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -18,6 +20,8 @@
     --line: #44423f;
     --border: #55524e;
     --link: #7ab4ff;
+    --send-bg: #d6d3cf;
+    --send-fg: #1f1e1c;
   }
   .pop::backdrop { background: rgba(0, 0, 0, 0.4) !important; }
 }
@@ -30,6 +34,11 @@
 }
 [data-testid="stChatInput"] > div:focus-within {
   border-color: rgba(90, 130, 190, 0.7) !important;
+}
+/* its send arrow: dark grey once there is text, instead of Streamlit's red */
+[data-testid="stChatInputSubmitButton"]:enabled {
+  background-color: var(--send-bg) !important;
+  color: var(--send-fg) !important;
 }
 
 /* "[n]" in an answer: a button that looks like a link */
@@ -108,3 +117,47 @@
 }
 .pop-foot .li { margin-bottom: 0.15em; }
 .pop-foot .meta { text-align: right; margin-top: 8px; }
+
+/* chat messages without avatars: questions as right-aligned bubbles, answers as plain text;
+   :has() picks the message that contains the user or assistant avatar */
+[data-testid="stChatMessageAvatarUser"],
+[data-testid="stChatMessageAvatarAssistant"] { display: none; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+  margin-left: auto;
+  width: fit-content;
+  max-width: 80%;
+  background: rgba(128, 128, 128, 0.12) !important;
+  border-radius: 18px;
+  padding: 8px 16px;
+}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) {
+  background: transparent !important;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* flag button under a reply (its container gets the class st-key-flag- plus the message id):
+   a grey square right under the answer, with a light background on hover instead of red */
+[class*="st-key-flag-"] { margin-top: -24px; }  /* cancel the gaps around the hidden popups */
+[class*="st-key-flag-"] button {
+  color: var(--muted) !important;
+  width: 28px;
+  height: 28px;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border-radius: 6px;
+  justify-content: center;
+}
+[class*="st-key-flag-"] button:hover {
+  color: var(--pop-fg) !important;
+  background: rgba(128, 128, 128, 0.15) !important;
+}
+[class*="st-key-flag-"] button:focus,
+[class*="st-key-flag-"] button:focus-visible {
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+/* the report dialog sits low on the page, just above the chat input, instead of at the top */
+[data-testid="stDialog"] { align-items: flex-end !important; }
+[data-testid="stDialog"] > div { margin-bottom: 110px !important; }

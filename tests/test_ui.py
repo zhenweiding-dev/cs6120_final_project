@@ -2,7 +2,7 @@
 
 import re
 
-from sfcode.ui.app import answer_markdown, list_levels, text_html
+from sfcode.ui.app import answer_markdown, list_levels, text_html, title_parts
 
 
 def test_text_html_nests_sub_items_and_draws_tables():
@@ -21,6 +21,16 @@ def test_text_html_nests_sub_items_and_draws_tables():
 def test_list_that_starts_mid_way_goes_outside():
     # c. and d. belong to an item in the previous chunk; 2. continues the outer list
     assert list_levels(["c.", "d.", "2.", "a.", "(i)"]) == [1, 1, 0, 1, 2]
+
+
+def test_reference_list_is_not_shown_as_a_heading():
+    source = {
+        "doc_title": "Information Sheet S-01: Sample",
+        "heading_path": ["REFERENCE: Sample Code Chapter 1 Sample Bulletin AB-001", "(A) Scope"],
+        "section": None,
+        "section_title": None,
+    }
+    assert title_parts(source) == ["Information Sheet S-01: Sample", "(A) Scope"]
 
 
 def test_answer_markdown_links_citations_and_escapes_html():
