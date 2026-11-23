@@ -57,6 +57,19 @@ def test_long_section_is_split_with_the_same_heading(chunks_by_file):
         assert chunk.tokens <= 1024
 
 
+def test_lines_cut_at_a_page_break_are_joined(chunks_by_file):
+    def text(name):
+        return "\n".join(chunk.text for chunk in chunks_by_file[name])
+
+    # page 3 starts in lower case
+    assert "historically significant or character-defining will" in text("IS_G-07.md")
+    # page 6 starts with a capital, but page 5 ends with the lower-case word "an"
+    assert "However, an Accessory Dwelling Unit added" in text("IS_G-23.md")
+    # a table row cut in its first cell; the code section cell is kept
+    assert "not less than 120 square feet" in text("IS_G-17.md")
+    assert "a minimum floor area. | 1208.3 | |" in text("IS_G-17.md")
+
+
 def test_all_sheets_have_clean_chunks_and_unique_ids(chunks_by_file):
     assert len(chunks_by_file) == 79
     ids = set()
