@@ -124,6 +124,12 @@ _UNMARKED_EXPLANATION = re.compile(r"^\S*\d\S*\s+(?:Revise|Replace|Modify|Add|De
 _LETTER_HEADING = re.compile(r"^[A-Z](?:,\s*[A-Z])*$")
 _EDITORS_NOTE = re.compile(r"^\*?Editor[’']s Notes?:")
 _EDITORS_NOTE_LABEL = re.compile(r"^\*?Editor[’']s Notes?:$")
+# history written as a plain paragraph: "(Added by Ord. 263-65, App. 10/22/65)"
+_HISTORY_NOTE = re.compile(r"^\((?:Added|Amended|Derived|Formerly|Renumbered|Redesignated)\b.*\)$")
+_INTERPRETATIONS = re.compile(r"\(See Interpretations related to this Section\.?\)")
+# a list of the sections of an article; some of its rows are not marked
+_SECTION_LISTS = ["ChapAn", "ChapAn-center"]
+_CONTENTS_HEADING = "APPENDICES TO "  # "APPENDICES TO ARTICLE 10" lists the appendices after it
 
 _SIGNATURE = re.compile(
     r"^(?:(?:Original(?:ly)?|Revision)\s+)?Signed(?:\s+By)?\s*:|^/signed/", re.IGNORECASE
@@ -194,7 +200,7 @@ def _record_text(record: Tag) -> str:
 
     lines = []
     for line in record.get_text().split(_ROW_BREAK):
-        line = " ".join(line.split())
+        line = " ".join(_INTERPRETATIONS.sub("", line).split())
         if line:
             lines.append(line)
     text = "\n".join(lines)
@@ -211,7 +217,7 @@ def _table_rows(table: Tag) -> list[str]:
             text = " ".join(cell.get_text().split())
             if text:
                 cells.append(text)
-        if cells:
+        if cells and not _EDITORS_NOTE.match(cells[0]):
             rows.append(" | ".join(cells))
     return rows
 
@@ -228,7 +234,7 @@ def _read_records(records: Sequence[Tag]) -> list[_Record]:
                 skipped = True
             if name in _HEADING_LEVELS:
                 level = _HEADING_LEVELS[name]
-        if skipped:
+        if skipped or record.find(class_=_SECTION_LISTS) is not None:
             continue
 
         if level > 0:
@@ -243,6 +249,8 @@ def _read_records(records: Sequence[Tag]) -> list[_Record]:
             kind = "explanation"
         if kind == "heading" and text == _NEW_ORDINANCE_NOTICE:
             continue  # one notice is marked as a Subsection
+        if kind == "text" and _HISTORY_NOTE.match(text):
+            continue
         if text:
             result.append(_Record(record["id"], kind, level, text, bold))
     return result
@@ -274,7 +282,7 @@ def _sections(records: Sequence[_Record]) -> list[_Section]:
     open_sections: list[_Section] = []  # the current section and those it is inside
     section_number = None  # number of the current SECTION, for numbered paragraphs
     explanation = None
-    in_editors_note = False
+    skipping = False  # in an editor's note or a list of appendices
     started = False
 
     for record in records:
@@ -297,15 +305,15 @@ def _sections(records: Sequence[_Record]) -> list[_Section]:
                 section_number = None
         else:
             section = _paragraph_section(record, section_number)
-            if section is None and _SEC_HEADING.match(record.text):
+            if section is None and not skipping and _SEC_HEADING.match(record.text):
                 section = _plain_sec_section(record)  # "SEC. 316. [REPEALED.]"
 
         if section is None:
             if _EDITORS_NOTE.match(record.text):
                 # a label alone means the note goes on until the next section
-                in_editors_note = _EDITORS_NOTE_LABEL.match(record.text) is not None
+                skipping = _EDITORS_NOTE_LABEL.match(record.text) is not None
                 continue
-            if in_editors_note or not open_sections:
+            if skipping or not open_sections:
                 continue
             current = open_sections[-1]
             if explanation is not None:
@@ -314,7 +322,7 @@ def _sections(records: Sequence[_Record]) -> list[_Section]:
             current.paragraphs.append(record.text)
             continue
 
-        in_editors_note = False
+        skipping = section.number is None and section.title.startswith(_CONTENTS_HEADING)
         if explanation is not None:
             if _explains(explanation, section) or not open_sections:
                 _add_explanation(section, explanation)
@@ -362,7 +370,7 @@ def _plain_sec_section(record: _Record) -> _Section:
 
 
 def _outside(section: _Section, parent: _Section) -> bool:
-    """Whether ``section`` does not belong under ``parent`` by number: 101.6.1 is not under 101.4."""
+    """Whether ``section`` does not belong under ``parent``: 101.6.1 is not under 101.4."""
     if not _numbered(section) or not _numbered(parent):
         return False
     return not section.number.startswith(parent.number + ".")

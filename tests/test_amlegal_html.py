@@ -65,13 +65,19 @@ def chunk_ids(chunks):
 
 
 def test_planning_code_section(tmp_path):
+    interpretations = "(See Interpretations related to this Section.)"
+    # a list of sections whose second row is not marked as one
+    section_list = (
+        '<div><table><tr><td><span class="ChapAn">Sec. 301.</span></td><td>Sample.</td></tr>'
+        "<tr><td>Sec. 302.</td><td>Other.</td></tr></table></div>"
+    )
     chunks = parse_page(
         tmp_path,
         [
             record(1, "rbox Article", "<h2>PREFACE TO THE SAMPLE CODE</h2>"),
             record(2, "rbox Normal-Level", "<div>Front matter text.</div>"),
             record(3, "rbox Article", "<h2>ARTICLE 3: SAMPLE PROCEDURES</h2>"),
-            record(4, "rbox Normal-Level", '<div class="ChapAn">Sec. 301. Sample.</div>'),
+            record(4, "rbox Normal-Level", section_list),
             record(5, "Section toc-destination rbox", "<h3>SEC. 301.  REVIEW IN RTO AREAS.</h3>"),
             record(6, "rbox Normal-Level", '<div class="EdNote">(See Interpretations.)</div>'),
             record(7, "rbox Normal-Level", "<div>   (a)   Purpose. A sample purpose.</div>"),
@@ -84,6 +90,8 @@ def test_planning_code_section(tmp_path):
             ),
             record(11, "rbox Normal-Level", '<div class="History">(Added by Ord. 1-01)</div>'),
             record(12, "rbox Normal-Level", '<div class="History-Header">AMENDMENT HISTORY</div>'),
+            record(13, "rbox Normal-Level", "<div>(Amended by Ord. 2-02, App. 1/1/02)</div>"),
+            record(14, "rbox Normal-Level", f"<div>{interpretations}</div>"),
         ],
     )
     assert chunk_ids(chunks) == ["G99.1:301:0"]
@@ -189,6 +197,8 @@ def test_repealed_section_repeated_number_and_skipped_parts(tmp_path):
             record(4, "Subsection toc-destination rbox", "<h5>A</h5>"),  # a letter heading
             record(5, "rbox Normal-Level", "<div>Alpha. A sample term.</div>"),
             record(6, "Section toc-destination rbox", "<h3>SEC. 103. [REPEALED.]</h3>"),
+            record(15, "level-Part toc-destination rbox", "<h3>APPENDICES TO ARTICLE 10</h3>"),
+            record(16, "rbox Normal-Level", "<div>Appendix A First.</div>"),
             record(7, "Section toc-destination rbox", "<h3>APPENDIX A TO ARTICLE 10 - FIRST</h3>"),
             record(8, "Subsection toc-destination rbox", "<h5>SEC. 1. FINDINGS.</h5>"),
             record(9, "rbox Normal-Level", "<div>First sample findings.</div>"),
@@ -197,6 +207,7 @@ def test_repealed_section_repeated_number_and_skipped_parts(tmp_path):
             record(12, "rbox Normal-Level", "<div>Second sample findings.</div>"),
             record(13, "rbox Normal-Level", "<div>Editor’s Note:</div>"),
             record(14, "rbox Normal-Level", "<div>The note goes on here.</div>"),
+            record(17, "rbox Normal-Level", "<div>SEC. 1.5 FORMER TERM.</div>"),
         ],
     )
     assert chunk_ids(chunks) == ["G99.1:102:0", "G99.1:103:0", "G99.1:1:0", "G99.1:1@0-0-0-11:0"]
@@ -204,6 +215,7 @@ def test_repealed_section_repeated_number_and_skipped_parts(tmp_path):
     assert (chunks[1].section_title, chunks[1].text) == ("[Repealed.]", "[Repealed.]")
     assert chunks[3].heading_path == (
         "Article 10: Sample Landmarks",
+        "Appendices to Article 10",
         "Appendix B to Article 10 Other",
     )
     assert chunks[3].text == "Second sample findings."
@@ -237,7 +249,8 @@ def test_table_rows_and_header_copy(tmp_path):
     body = (
         '<div class="xsl-table xsl-table--body"><table><tbody>'
         "<tr><td>Value</td><td>Charge</td></tr>"
-        "<tr><td><div>$1 to $500</div></td><td></td><td>$10</td></tr></tbody></table></div>"
+        "<tr><td><div>$1 to $500</div></td><td></td><td>$10</td></tr>"
+        "<tr><td>Editor’s Note: The charge was amended.</td></tr></tbody></table></div>"
     )
     table = f"<div><scrolltable>{header_copy}{body}</scrolltable></div>"
     chunks = parse_page(
