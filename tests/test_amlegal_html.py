@@ -156,6 +156,29 @@ def test_parent_paragraph_is_in_heading_path_only_without_its_own_chunk(tmp_path
     )
 
 
+def test_parent_is_found_by_section_number(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1 SAMPLE ADMINISTRATION</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 101 – GENERAL</h5>"),
+            record(3, "rbox Normal-Level", f"<div>{bold('101.4 Appendices.')} [Reserved]</div>"),
+            # 101.6 is not amended, so 101.6.1 comes right after 101.4
+            record(4, "rbox Normal-Level", f"<div>{bold('101.6.1 Differences.')} A rule.</div>"),
+            record(5, "rbox Article", "<h2>ARTICLE 3: SAMPLE PROCEDURES</h2>"),
+            record(6, "Section toc-destination rbox", "<h3>SEC. 315.1. SAMPLE BONUS.</h3>"),
+            record(7, "rbox Normal-Level", "<div>A sample bonus.</div>"),
+            record(8, "rbox Normal-Level", "<div>SEC. 316. [REPEALED.]</div>"),
+            record(9, "Subsection toc-destination rbox", "<h5>SEC. 316.1. [REPEALED.]</h5>"),
+        ],
+    )
+    ids = ["G99.1:101.4:0", "G99.1:101.6.1:0", "G99.1:315.1:0", "G99.1:316.1:0"]
+    assert chunk_ids(chunks) == ids
+    assert chunks[1].heading_path == ("Chapter 1 Sample Administration", "Section 101 General")
+    assert chunks[2].text == "A sample bonus."
+    assert chunks[3].heading_path == ("Article 3: Sample Procedures", "Section 316 [Repealed.]")
+
+
 def test_repealed_section_repeated_number_and_skipped_parts(tmp_path):
     chunks = parse_page(
         tmp_path,

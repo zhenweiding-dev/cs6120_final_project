@@ -297,6 +297,8 @@ def _sections(records: Sequence[_Record]) -> list[_Section]:
                 section_number = None
         else:
             section = _paragraph_section(record, section_number)
+            if section is None and _SEC_HEADING.match(record.text):
+                section = _plain_sec_section(record)  # "SEC. 316. [REPEALED.]"
 
         if section is None:
             if _EDITORS_NOTE.match(record.text):
@@ -321,6 +323,8 @@ def _sections(records: Sequence[_Record]) -> list[_Section]:
             explanation = None
         while open_sections and open_sections[-1].level >= section.level:
             open_sections.pop()
+        while open_sections and _outside(section, open_sections[-1]):
+            open_sections.pop()  # 101.6.1 right after 101.4, when 101.6 is not amended
         section.parents = tuple(open_sections)
         open_sections.append(section)
         sections.append(section)
@@ -346,6 +350,27 @@ def _heading_section(record: _Record) -> _Section:
     if level == 0:
         level = _NOTE_LEVEL
     return _Section(level, number, title, label, record.rid)
+
+
+def _plain_sec_section(record: _Record) -> _Section:
+    """Make a section from a plain paragraph that is a SEC. heading."""
+    number, title, label = _parse_heading(record.text)
+    level = _NOTE_LEVEL
+    if "." in number:
+        level = _NOTE_LEVEL + 1  # "SEC. 602.1 AREA (OF A SIGN)." under SEC. 602
+    return _Section(level, number, title, label, record.rid)
+
+
+def _outside(section: _Section, parent: _Section) -> bool:
+    """Whether ``section`` does not belong under ``parent`` by number: 101.6.1 is not under 101.4."""
+    if not _numbered(section) or not _numbered(parent):
+        return False
+    return not section.number.startswith(parent.number + ".")
+
+
+def _numbered(section: _Section) -> bool:
+    """Whether the section's number is a section number, not a chapter, table or appendix."""
+    return section.is_paragraph or section.label.startswith("Section ")
 
 
 def _paragraph_section(record: _Record, section_number: str | None) -> _Section | None:
@@ -505,8 +530,7 @@ def _code_chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chu
     copied = manifest_fields(row)
     make_ids = ChunkIdMaker(row.file_id)
     for n, section in enumerate(sections):
-        has_subsections = n + 1 < len(sections) and sections[n + 1].level > section.level
-        if has_subsections:
+        if _has_subsections(sections, n):
             body_tokens = count_tokens(" ".join(section.paragraphs))
             if body_tokens < _HEADING_ONLY_TOKENS:
                 section.heading_only = True
@@ -543,6 +567,16 @@ def _code_chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chu
                 labels=(),
                 tokens=count_tokens(text),
             )
+
+
+def _has_subsections(sections: Sequence[_Section], n: int) -> bool:
+    """Whether the section after ``sections[n]`` is inside it."""
+    if n + 1 >= len(sections):
+        return False
+    for parent in sections[n + 1].parents:
+        if parent is sections[n]:
+            return True
+    return False
 
 
 def _heading_path(section: _Section) -> tuple[str, ...]:
