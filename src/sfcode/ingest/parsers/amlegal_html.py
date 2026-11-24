@@ -13,6 +13,9 @@ Splitting:
 - Tables are chunks of their own, split by rows; each chunk starts with the caption and the
   header rows (the rows the site keeps on screen when scrolling). Notes under a table
   (``* Not listed below.``, ``(1) ...``) and a lead-in ending with a colon stay with it.
+- In a section of definitions (``Section 102 Definitions``), each term is a chunk of its
+  own and ends ``heading_path``. Terms are the bold words a paragraph starts with, or the
+  words in quotes where no term is bold (``“Affordable Price.”`` in Section 401).
 - Administrative Bulletins have no numbered sections. Lines in capitals (``PLAN CHECKING
   PROCEDURE``) are section headings: each goes into ``heading_path`` and its section starts
   a new chunk. Bulletins without them are split by paragraph. Their header is a table; its
@@ -144,6 +147,10 @@ _CAPTION = re.compile(r"^(?:TABLE|FIGURE)\s", re.IGNORECASE)
 # a note under a table: "* Not listed below.", "Notes:"; the numbered notes after it: "(1) P if …"
 _TABLE_NOTE = re.compile(r"^(?:\*|Notes?:)", re.IGNORECASE)
 _NUMBERED_NOTE = re.compile(r"^\((\d+)\)\s")
+# a section of definitions: "Definitions", "Sign Definitions", "Definitions (Add these definitions)"
+_DEFINITIONS_TITLE = re.compile(r"\bDefinitions?(?: \(.*\))?$", re.IGNORECASE)
+# a term in quotes: "“Affordable Price.” The price …", "(a) “Additional office space” shall mean"
+_QUOTED_TERM = re.compile(r"^(?:\([0-9A-Za-z]+\)\s*)?[“\"]([^”\"]+)[”\"]")
 
 _SIGNATURE = re.compile(
     r"^(?:(?:Original(?:ly)?|Revision)\s+)?Signed(?:\s+By)?\s*:|^/signed/", re.IGNORECASE
@@ -179,6 +186,8 @@ class _Table:
 class _Paragraph:
     text: str
     table: _Table | None = None
+    bold: str = ""  # the bold text it starts with: "Accessory Use."
+    rid: str = ""
 
 
 @dataclass
@@ -392,7 +401,9 @@ def _sections(records: Sequence[_Record]) -> list[_Section]:
             if explanation is not None:
                 _add_explanation(current, explanation)
                 explanation = None
-            current.paragraphs.append(_Paragraph(record.text, record.table))
+            current.paragraphs.append(
+                _Paragraph(record.text, record.table, record.bold, record.rid)
+            )
             continue
 
         skipping = section.number is None and section.title.startswith(_CONTENTS_HEADING)
@@ -481,7 +492,7 @@ def _paragraph_section(record: _Record, section_number: str | None) -> _Section 
     level = _NUMBERED_LEVEL + number.count(".") - section_number.count(".")
     section = _Section(level, number, title, f"{number} {title}", record.rid, is_paragraph=True)
     if body:
-        section.paragraphs.append(_Paragraph(marker + body))
+        section.paragraphs.append(_Paragraph(marker + body, rid=record.rid))
     return section
 
 
@@ -619,9 +630,14 @@ def _code_chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chu
                 section.heading_only = True
                 continue
 
-        parts = _parts(section.paragraphs)
+        if _DEFINITIONS_TITLE.search(section.title):
+            parts = _definition_parts(section)
+        else:
+            parts = []
+            for text in _parts(section.paragraphs):
+                parts.append((text, "", section.rid))
         if not parts:
-            parts = [section.title]  # "[Repealed.]": the title is all there is
+            parts = [(section.title, "", section.rid)]  # "[Repealed.]": the title is all there is
         number = section.number
         title = section.title
         heading_path = _heading_path(section)
@@ -632,19 +648,22 @@ def _code_chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chu
             heading_path = (*heading_path, section.label)
             middle = Path(row.source_path).stem
 
-        citation = Citation(
-            url=fill_url(row.citation_url_template, rid=section.rid),
-            pdf_page=None,
-            printed_page=None,
-        )
         ids = make_ids.ids(middle, section.rid.removeprefix("rid-"), len(parts))
-        for chunk_id, text in zip(ids, parts, strict=True):
+        for chunk_id, (text, term, rid) in zip(ids, parts, strict=True):
+            path = heading_path
+            if term:
+                path = (*heading_path, term)
+            citation = Citation(
+                url=fill_url(row.citation_url_template, rid=rid),
+                pdf_page=None,
+                printed_page=None,
+            )
             yield Chunk(
                 chunk_id=chunk_id,
                 **copied,
                 section=number,
                 section_title=title,
-                heading_path=heading_path,
+                heading_path=path,
                 text=text,
                 citation=citation,
                 labels=(),
@@ -670,6 +689,52 @@ def _heading_path(section: _Section) -> tuple[str, ...]:
         if not parent.is_paragraph or parent.heading_only:
             labels.append(parent.label)
     return tuple(labels)
+
+
+def _definition_parts(section: _Section) -> list[tuple[str, str, str]]:
+    """Pack each definition into parts of its own: (text, term, rid) of each part."""
+    groups: list[tuple[str, list[_Paragraph]]] = []  # the text before the first term, each term
+    for paragraph, term in zip(section.paragraphs, _terms(section.paragraphs), strict=True):
+        if term and groups and groups[-1][1][-1].text.endswith(":"):
+            lead_term, lead = groups[-1]  # "… are defined as follows:" opens the next term
+            if not lead_term:
+                lead_term = term
+            groups[-1] = (lead_term, [*lead, paragraph])
+        elif term or not groups:
+            groups.append((term, [paragraph]))
+        else:
+            groups[-1][1].append(paragraph)
+    parts = []
+    for term, paragraphs in groups:
+        rid = section.rid
+        if term:
+            rid = paragraphs[0].rid
+        for text in _parts(paragraphs):
+            parts.append((text, term, rid))
+    return parts
+
+
+def _terms(paragraphs: Sequence[_Paragraph]) -> list[str]:
+    """Return the term each paragraph of a definitions section starts, or "" for the others."""
+    bold_terms = []
+    quoted_terms = []
+    found_bold = False
+    for paragraph in paragraphs:
+        bold = ""
+        if paragraph.table is None and paragraph.text.startswith(paragraph.bold):
+            bold = paragraph.bold.strip(' “”".,:')
+        quoted = ""
+        match = _QUOTED_TERM.match(paragraph.text)
+        if match is not None:
+            quoted = match[1].strip(" .,:")
+        bold_terms.append(bold)
+        quoted_terms.append(quoted)
+        if bold:
+            found_bold = True
+    # a section writes its terms one way: "(b) "Guests" shall mean …" in §102 is part of a term
+    if found_bold:
+        return bold_terms
+    return quoted_terms
 
 
 def _parts(paragraphs: Sequence[_Paragraph]) -> list[str]:

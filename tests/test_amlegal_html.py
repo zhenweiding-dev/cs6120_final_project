@@ -373,6 +373,63 @@ def test_lead_in_ending_with_a_colon_stays_with_what_follows(tmp_path):
     )
 
 
+def test_definitions_one_per_chunk_with_the_term_in_heading_path(tmp_path):
+    lead_term = bold("STANDPIPE SYSTEM, CLASSES OF.") + " Classes are as follows:"
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 2 DEFINITIONS</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 202 – DEFINITIONS</h5>"),
+            record(3, "rbox Normal-Level", "<div>The following terms are defined:</div>"),
+            record(4, "rbox Normal-Level", f"<div>{bold('Accessory Use.')} A minor use.</div>"),
+            # quotes in a section of bold terms are part of a term
+            record(5, "rbox Normal-Level", '<div>(a) "Guests" shall mean persons who stay.</div>'),
+            record(6, "rbox Normal-Level", f"<div>{lead_term}</div>"),
+            record(7, "rbox Normal-Level", f"<div>{bold('Class I system.')} A hose system.</div>"),
+            record(8, "Section toc-destination rbox", "<h5>SECTION 203 – SAMPLE DEFINITIONS</h5>"),
+            record(9, "rbox Normal-Level", "<div>“Affordable Price.” A price to pay.</div>"),
+            record(10, "rbox Normal-Level", "<div>(a) “Approval period” shall mean a year.</div>"),
+            # definitions followed by other rules: no chunk per term
+            record(
+                11, "Section toc-destination rbox", "<h5>SECTION 204 – DEFINITIONS AND RULES</h5>"
+            ),
+            record(12, "rbox Normal-Level", "<div>“Attended Facility.” A place with staff.</div>"),
+            record(13, "rbox Normal-Level", "<div>(b) Rules. Each space shall be lit.</div>"),
+        ],
+    )
+    assert chunk_ids(chunks) == [
+        "G99.1:202:0",
+        "G99.1:202:1",
+        "G99.1:203:0",
+        "G99.1:203:1",
+        "G99.1:204:0",
+    ]
+    terms = []
+    for chunk in chunks:
+        terms.append(chunk.heading_path[1:])
+    assert terms == [
+        ("Accessory Use",),
+        ("STANDPIPE SYSTEM, CLASSES OF",),
+        ("Affordable Price",),
+        ("Approval period",),
+        (),
+    ]
+    assert chunks[0].text == (
+        "The following terms are defined:\n"
+        "Accessory Use. A minor use.\n"
+        '(a) "Guests" shall mean persons who stay.'
+    )
+    assert chunks[1].text == (
+        "STANDPIPE SYSTEM, CLASSES OF. Classes are as follows:\nClass I system. A hose system."
+    )
+    assert chunks[1].citation.url == "https://example.org/code/0-0-0-6"
+    assert chunks[3].citation.url == "https://example.org/code/0-0-0-10"
+    assert (
+        chunks[4].text
+        == "“Attended Facility.” A place with staff.\n(b) Rules. Each space shall be lit."
+    )
+
+
 def test_explanation_at_the_end_of_a_section_stays_with_it(tmp_path):
     chunks = parse_page(
         tmp_path,
