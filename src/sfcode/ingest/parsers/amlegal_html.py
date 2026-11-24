@@ -143,7 +143,7 @@ _HEADER_COPY = "xsl-table--header"
 _CAPTION = re.compile(r"^(?:TABLE|FIGURE)\s", re.IGNORECASE)
 # a note under a table: "* Not listed below.", "Notes:"; the numbered notes after it: "(1) P if …"
 _TABLE_NOTE = re.compile(r"^(?:\*|Notes?:)", re.IGNORECASE)
-_NUMBERED_NOTE = re.compile(r"^\(\d+\)\s")
+_NUMBERED_NOTE = re.compile(r"^\((\d+)\)\s")
 
 _SIGNATURE = re.compile(
     r"^(?:(?:Original(?:ly)?|Revision)\s+)?Signed(?:\s+By)?\s*:|^/signed/", re.IGNORECASE
@@ -694,26 +694,41 @@ def _parts(paragraphs: Sequence[_Paragraph]) -> list[str]:
                 run.append(before)
         elif not caption and table.header[0] in last_lines:
             caption = last_caption  # Table 731 goes on in the next record, which repeats a row
-        lead = ""
-        if run and run[-1].endswith(":"):
-            lead = run.pop()  # "… listed in Table 155(r)(1) below:"
+        leads = []
+        while run and run[-1].endswith(":"):
+            leads.insert(0, run.pop())  # "… listed in Table 155(r)(1) below:"
         rows = list(table.rows)
         in_notes = False
+        number = 0  # of the last numbered note: "(3)" after "(16)" is the section's own text
         while index < len(paragraphs):
             text = paragraphs[index].text
+            numbered = _NUMBERED_NOTE.match(text)
             if _TABLE_NOTE.match(text):
                 in_notes = True
-            elif not in_notes or not _NUMBERED_NOTE.match(text):
+            elif in_notes and numbered is not None and int(numbered[1]) == number + 1:
+                number += 1
+            else:
                 break
             rows.append(text)
             index += 1
-        parts.extend(split_long(run))
+        parts.extend(split_long(_keep_leads(run)))
         run = []
-        parts.extend(_table_parts(lead, caption, table.header, rows))
+        parts.extend(_table_parts("\n".join(leads), caption, table.header, rows))
         last_caption = caption
         last_lines = [*table.header, *rows]
-    parts.extend(split_long(run))
+    parts.extend(split_long(_keep_leads(run)))
     return parts
+
+
+def _keep_leads(texts: Sequence[str]) -> list[str]:
+    """Join each paragraph ending in a colon to the one after it, so no part ends on it."""
+    joined: list[str] = []
+    for text in texts:
+        if joined and joined[-1].endswith(":"):
+            joined[-1] = f"{joined[-1]}\n{text}"
+        else:
+            joined.append(text)
+    return joined
 
 
 def _table_parts(lead: str, caption: str, header: list[str], rows: list[str]) -> list[str]:
@@ -727,7 +742,7 @@ def _table_parts(lead: str, caption: str, header: list[str], rows: list[str]) ->
     budget = _LIMIT - count_tokens(first) - 1  # - 1 for the line break after the header
     if not rows or budget < _LIMIT // 2:  # a header-only or very wide table: pack it as text
         return split_long([lead, head, *rows])
-    pieces = split_long(rows, limit=budget)
+    pieces = split_long(_keep_leads(rows), limit=budget)
     parts = [f"{first}\n{pieces[0]}"]
     for piece in pieces[1:]:
         parts.append(f"{head}\n{piece}")

@@ -292,6 +292,7 @@ def test_long_table_repeats_caption_and_header(tmp_path):
     first_rows = []
     for n in range(60):
         first_rows.append(f"Use A{n} | The charge for use A{n} is " + "ten dollars " * 8)
+    first_rows[39] += "as follows:"  # the last row that would fit in the first chunk
     next_rows = []
     for n in range(10):
         next_rows.append(f"Use B{n} | The charge for use B{n} is twenty dollars")
@@ -306,13 +307,15 @@ def test_long_table_repeats_caption_and_header(tmp_path):
             record(5, "rbox Normal-Level", table_html(["Use | Charge", *next_rows], 1)),
             record(6, "rbox Normal-Level", "<div>* Not listed below.</div>"),
             record(7, "rbox Normal-Level", "<div>(1) Sample note.</div>"),
-            record(8, "rbox Normal-Level", "<div>Sample text after the table.</div>"),
+            # the section's own item (3), not a note: the notes so far end at (1)
+            record(8, "rbox Normal-Level", "<div>(3) Sample text after the table.</div>"),
         ],
     )
     texts = []
     lines = []
     for chunk in chunks:
         assert chunk.tokens <= 1024
+        assert not chunk.text.endswith(":")
         texts.append(chunk.text)
         lines.extend(chunk.text.split("\n"))
     head = "Table 110A. SAMPLE CHARGES\nSample District\nUse | Charge\n"
@@ -323,25 +326,51 @@ def test_long_table_repeats_caption_and_header(tmp_path):
     assert texts[2].endswith(
         "Use B9 | The charge for use B9 is twenty dollars\n* Not listed below.\n(1) Sample note."
     )
-    assert texts[3] == "Sample text after the table."
+    assert texts[3] == "(3) Sample text after the table."
     for row in first_rows + next_rows:
         assert lines.count(row.strip()) == 1  # no row is lost or cut
 
 
-def test_table_caption_written_above_stays_with_the_table(tmp_path):
+def test_caption_and_lead_ins_written_above_stay_with_the_table(tmp_path):
     chunks = parse_page(
         tmp_path,
         [
             record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
             record(2, "Section toc-destination rbox", "<h5>SECTION 110A – CHARGE TABLES</h5>"),
             record(3, "rbox Normal-Level", "<div>Sample text before the table.</div>"),
-            record(4, "rbox Normal-Level", "<div>Table 2. Sample Rates</div>"),
-            record(5, "rbox Normal-Level", table_html(["Rate | Value", "Low | 1", "High | 2"])),
+            record(4, "rbox Normal-Level", "<div>The rates are as follows:</div>"),
+            record(5, "rbox Normal-Level", "<div>(1) Rates for each use:</div>"),
+            record(6, "rbox Normal-Level", "<div>Table 2. Sample Rates</div>"),
+            record(7, "rbox Normal-Level", table_html(["Rate | Value", "Low | 1", "High | 2"])),
         ],
     )
     assert chunk_ids(chunks) == ["G99.1:110A:0", "G99.1:110A:1"]
     assert chunks[0].text == "Sample text before the table."
-    assert chunks[1].text == "Table 2. Sample Rates\nRate | Value\nLow | 1\nHigh | 2"
+    assert chunks[1].text == (
+        "The rates are as follows:\n(1) Rates for each use:\n"
+        "Table 2. Sample Rates\nRate | Value\nLow | 1\nHigh | 2"
+    )
+
+
+def test_lead_in_ending_with_a_colon_stays_with_what_follows(tmp_path):
+    filler = "Sample words " * 507  # 1014 words: the lead-in alone would still fit after them
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 110A – SAMPLE RULES</h5>"),
+            record(3, "rbox Normal-Level", f"<div>{filler}</div>"),
+            record(4, "rbox Normal-Level", "<div>The rules are as follows:</div>"),
+            record(
+                5, "rbox Normal-Level", "<div>(1) A sample rule that follows the lead-in.</div>"
+            ),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:110A:0", "G99.1:110A:1"]
+    assert chunks[0].text == filler.strip()
+    assert (
+        chunks[1].text == "The rules are as follows:\n(1) A sample rule that follows the lead-in."
+    )
 
 
 def test_explanation_at_the_end_of_a_section_stays_with_it(tmp_path):
