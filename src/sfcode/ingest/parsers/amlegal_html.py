@@ -13,9 +13,11 @@ Splitting:
 - Tables are chunks of their own, split by rows; each chunk starts with the caption and the
   header rows (the rows the site keeps on screen when scrolling). Notes under a table
   (``* Not listed below.``, ``(1) ...``) and a lead-in ending with a colon stay with it.
-- Administrative Bulletins have no numbered sections and are split by paragraph. Their
-  header is a table; its number, date and title are already in the manifest's
-  ``doc_title`` and ``version`` and are not repeated in ``text``.
+- Administrative Bulletins have no numbered sections. Lines in capitals (``PLAN CHECKING
+  PROCEDURE``) are section headings: each goes into ``heading_path`` and its section starts
+  a new chunk. Bulletins without them are split by paragraph. Their header is a table; its
+  number, date and title are already in the manifest's ``doc_title`` and ``version`` and
+  are not repeated in ``text``.
 
 Cleaning:
 
@@ -148,6 +150,13 @@ _SIGNATURE = re.compile(
 )
 _HEADER_KEYS_DROPPED = ("NO.", "DATE", "TITLE")
 _BULLETIN_HEADINGS = ("Administrative Bulletins",)
+# a section heading of a bulletin, a line in capitals: "PLAN CHECKING PROCEDURE", "1. SCOPE";
+# four capitals in a row leave out "AND" between two conditions and "L = 1 – (P’ / P),"
+_SECTION_HEADING = re.compile(r"^[^a-z]*[A-Z]{4}[^a-z]*$")
+_SECTION_HEADING_LENGTH = 150  # characters: some headings in AB-046 are over 120
+_CONTENTS = "CONTENTS"  # a heading over a list of the sections, as in AB-112
+# a page header or footer: "AB-112 2025 SAN FRANCISCO BUILDING CODE", "7/1/2026 (S-2) Page 112-1"
+_PAGE_LINE = re.compile(r"^AB-\d+ \d{4} SAN FRANCISCO BUILDING CODE$|^\S+ \(S-\d+\) Page \d+-\d+$")
 
 # lowercase in title case unless first; not "a", which is also a letter ("APPENDIX A")
 _SMALL_WORDS = frozenset(
@@ -204,11 +213,12 @@ def parse(row: ManifestRow, path: Path) -> Iterator[Chunk]:
     soup = BeautifulSoup(path.read_text(encoding="utf-8"), "lxml")
     records = soup.find_all("div", id=_RECORD_ID)
     if Path(row.source_path).name.startswith("AB-"):
-        yield from _bulletin_chunks(row, records)
+        sections = _bulletin_sections(records)
+        _title_case_headings(sections, _lowercase_words(sections))
+        yield from _bulletin_chunks(row, sections)
     else:
-        code_records = _read_records(records)
-        sections = _sections(code_records)
-        _title_case_headings(sections, _lowercase_words(code_records))
+        sections = _sections(_read_records(records))
+        _title_case_headings(sections, _lowercase_words(sections))
         yield from _code_chunks(row, sections)
 
 
@@ -518,15 +528,14 @@ def _clean_title(text: str) -> str:
     return text.strip(" .–—-")
 
 
-def _lowercase_words(records: Sequence[_Record]) -> set[str]:
+def _lowercase_words(sections: Sequence[_Section]) -> set[str]:
     """Return, in lowercase, the words the body text writes with lowercase letters."""
     words = set()
-    for record in records:
-        if record.kind != "text":
-            continue
-        for word in _WORD.findall(record.text):
-            if word != word.upper():
-                words.add(word.lower())
+    for section in sections:
+        for paragraph in section.paragraphs:
+            for word in _WORD.findall(paragraph.text):
+                if word != word.upper():
+                    words.add(word.lower())
     return words
 
 
@@ -725,37 +734,58 @@ def _table_parts(lead: str, caption: str, header: list[str], rows: list[str]) ->
     return parts
 
 
-def _bulletin_chunks(row: ManifestRow, records: Sequence[Tag]) -> Iterator[Chunk]:
-    """Turn one Administrative Bulletin into chunks, split by paragraph."""
-    paragraphs = []
+def _bulletin_sections(records: Sequence[Tag]) -> list[_Section]:
+    """Group a bulletin's paragraphs under its headings in capitals; the header comes first."""
+    sections = [_Section(0, None, "", "", records[0]["id"])]
+    skipping = False  # in a list of the sections
     for record in records[1:]:
         head = _table_head(record)  # first: it drops the header copy
         header = _header_lines(record)
         if header is not None:
             for line in header:
-                paragraphs.append(_Paragraph(line))
+                sections[-1].paragraphs.append(_Paragraph(line))
             continue
+        in_table = record.find("table") is not None  # before _record_text changes the record
         text = _record_text(record)
         if _SIGNATURE.match(text):
             break
-        if text:
-            paragraphs.append(_Paragraph(text, _table(text, head)))
+        if not text or _PAGE_LINE.match(text):
+            continue
+        if not in_table and len(text) <= _SECTION_HEADING_LENGTH and _SECTION_HEADING.match(text):
+            skipping = text == _CONTENTS
+            if not skipping:
+                title = text.rstrip(":")  # "FEES:"
+                sections.append(_Section(0, None, title, title, record["id"]))
+        elif not skipping:
+            sections[-1].paragraphs.append(_Paragraph(text, _table(text, head)))
+    return sections
 
-    parts = _parts(paragraphs)
-    rid = records[0]["id"]
+
+def _bulletin_chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chunk]:
+    """Turn the sections of one Administrative Bulletin into chunks; each section starts one."""
+    parts = []  # (section, text) of each chunk
+    for section in sections:
+        for text in _parts(section.paragraphs):
+            parts.append((section, text))
+    rid = sections[0].rid
     stem = Path(row.source_path).stem
     ids = ChunkIdMaker(row.file_id).ids(stem, rid.removeprefix("rid-"), len(parts))
-    citation = Citation(
-        url=fill_url(row.citation_url_template, rid=rid), pdf_page=None, printed_page=None
-    )
     copied = manifest_fields(row)
-    for chunk_id, text in zip(ids, parts, strict=True):
+    for chunk_id, (section, text) in zip(ids, parts, strict=True):
+        heading_path = _BULLETIN_HEADINGS
+        if section.label:
+            heading_path = (*_BULLETIN_HEADINGS, section.label)
+        citation = Citation(
+            url=fill_url(row.citation_url_template, rid=section.rid),
+            pdf_page=None,
+            printed_page=None,
+        )
         yield Chunk(
             chunk_id=chunk_id,
             **copied,
             section=None,
             section_title=None,
-            heading_path=_BULLETIN_HEADINGS,
+            heading_path=heading_path,
             text=text,
             citation=citation,
             labels=(),

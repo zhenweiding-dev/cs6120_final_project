@@ -399,3 +399,33 @@ def test_bulletin(tmp_path):
         "1. A sample step."
     )
     assert chunk.citation.url == "https://example.org/code/0-0-0-1"
+
+
+def test_bulletin_sections_under_headings_in_capitals(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "Section toc-destination rbox", "<h5>AB-999 Sample Bulletin</h5>"),
+            record(2, "rbox Normal-Level", "<div>Sample introduction.</div>"),
+            record(3, "rbox Normal-Level", "<div>CONTENTS</div>"),
+            record(4, "rbox Normal-Level", "<div>1) Sample Scope</div>"),
+            record(5, "rbox Normal-Level", "<div>1) SAMPLE SCOPE</div>"),
+            record(6, "rbox Normal-Level", "<div>A project shall meet the first condition</div>"),
+            record(7, "rbox Normal-Level", "<div>AND</div>"),
+            record(8, "rbox Normal-Level", "<div>the second condition.</div>"),
+            record(9, "rbox Normal-Level", "<div>7/1/2026 (S-2) Page 999-1</div>"),
+            record(10, "rbox Normal-Level", "<div>AB-999 2025 SAN FRANCISCO BUILDING CODE</div>"),
+            record(11, "rbox Normal-Level", "<div>FEES:</div>"),
+            record(12, "rbox Normal-Level", "<div>Fees are charged by the hour.</div>"),
+        ],
+        name="AB-999.html",
+    )
+    assert chunk_ids(chunks) == ["G99.7:AB-999:0", "G99.7:AB-999:1", "G99.7:AB-999:2"]
+    assert chunks[0].heading_path == ("Administrative Bulletins",)
+    assert chunks[0].text == "Sample introduction."
+    assert chunks[1].heading_path == ("Administrative Bulletins", "1) Sample Scope")
+    assert chunks[1].text == "A project shall meet the first condition\nAND\nthe second condition."
+    assert chunks[1].citation.url == "https://example.org/code/0-0-0-5"
+    assert chunks[2].heading_path == ("Administrative Bulletins", "Fees")
+    assert chunks[2].text == "Fees are charged by the hour."
+    assert chunks[2].citation.url == "https://example.org/code/0-0-0-11"
