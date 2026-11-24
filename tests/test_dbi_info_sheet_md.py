@@ -24,13 +24,14 @@ def chunks_by_file():
     return chunks
 
 
-def test_numbered_sheet_keeps_its_reference_on_every_section(chunks_by_file):
+def test_numbered_sheet_keeps_its_reference_in_the_header_only(chunks_by_file):
     header, first, second = chunks_by_file["IS_M-06.md"][:3]
     assert header.chunk_id == "G13.3:M-06:0"
     assert header.heading_path == ()
     assert header.text.startswith("SUBJECT: Mechanical, Electrical and Plumbing\n")
-    assert first.heading_path[0].startswith("REFERENCE: California Energy Code (CEC), Current")
-    assert first.heading_path[1] == "1. Required Title-24 CEC and SFGBC Inspections:"
+    assert "\nREFERENCE:\nCalifornia Energy Code (CEC), Current Edition\n" in header.text
+    # a section names only its own heading, not the sheet's REFERENCE list
+    assert first.heading_path == ("1. Required Title-24 CEC and SFGBC Inspections:",)
     assert second.citation.url.endswith("#page=2")
     assert (second.citation.pdf_page, second.citation.printed_page) == (2, "2")
 
@@ -50,7 +51,7 @@ def test_long_section_is_split_with_the_same_heading(chunks_by_file):
     section = "2. Required Title 24 CEC and SFGBC Compliance Documentation:"
     parts = []
     for chunk in chunks_by_file["IS_M-06.md"]:
-        if chunk.heading_path[-1:] == (section,):  # last heading; the first is the REFERENCE
+        if chunk.heading_path == (section,):
             parts.append(chunk)
     assert len(parts) >= 2
     for chunk in parts:
