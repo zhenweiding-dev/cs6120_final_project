@@ -10,6 +10,9 @@ Splitting:
   ``311``. The SF building-type codes follow the state code's SECTION numbering.
 - Subsections such as ``(a)(1)`` are body text, not headings; long sections are split at
   their boundaries.
+- Tables are chunks of their own, split by rows; each chunk starts with the caption and the
+  header rows (the rows the site keeps on screen when scrolling). Notes under a table
+  (``* Not listed below.``, ``(1) ...``) and a lead-in ending with a colon stay with it.
 - Administrative Bulletins have no numbered sections and are split by paragraph. Their
   header is a table; its number, date and title are already in the manifest's
   ``doc_title`` and ``version`` and are not repeated in ``text``.
@@ -131,6 +134,15 @@ _INTERPRETATIONS = re.compile(r"\(See Interpretations related to this Section\.?
 _SECTION_LISTS = ["ChapAn", "ChapAn-center"]
 _CONTENTS_HEADING = "APPENDICES TO "  # "APPENDICES TO ARTICLE 10" lists the appendices after it
 
+_LIMIT = 1024  # tokens per chunk, the default of split_long
+# the copy of a table's header rows that the site keeps on screen when scrolling
+_HEADER_COPY = "xsl-table--header"
+# a caption above a table or in its first row: "Table 151.1-1 OFF-STREET PARKING …", "Figure 3: …"
+_CAPTION = re.compile(r"^(?:TABLE|FIGURE)\s", re.IGNORECASE)
+# a note under a table: "* Not listed below.", "Notes:"; the numbered notes after it: "(1) P if …"
+_TABLE_NOTE = re.compile(r"^(?:\*|Notes?:)", re.IGNORECASE)
+_NUMBERED_NOTE = re.compile(r"^\(\d+\)\s")
+
 _SIGNATURE = re.compile(
     r"^(?:(?:Original(?:ly)?|Revision)\s+)?Signed(?:\s+By)?\s*:|^/signed/", re.IGNORECASE
 )
@@ -146,6 +158,21 @@ _WORD = re.compile(r"[A-Za-z][A-Za-z'’]*")
 
 
 @dataclass
+class _Table:
+    """A table record's lines; each chunk of the table starts with the caption and header."""
+
+    caption: str  # "Table 731. NORIEGA …"; empty when the caption is a heading or missing
+    header: list[str]
+    rows: list[str]  # the other rows, then any notes in the same record
+
+
+@dataclass
+class _Paragraph:
+    text: str
+    table: _Table | None = None
+
+
+@dataclass
 class _Record:
     """One record of a code file, read into what the parser needs."""
 
@@ -154,6 +181,7 @@ class _Record:
     level: int
     text: str
     bold: str = ""  # the bold text the record starts with: "101.10 [←] Equivalency."
+    table: _Table | None = None
 
 
 @dataclass
@@ -167,16 +195,13 @@ class _Section:
     rid: str
     is_paragraph: bool = False  # "101A.3 Scope.", not a heading record
     parents: tuple[_Section, ...] = ()
-    paragraphs: list[str] = field(default_factory=list)
+    paragraphs: list[_Paragraph] = field(default_factory=list)
     heading_only: bool = False
 
 
 def parse(row: ManifestRow, path: Path) -> Iterator[Chunk]:
     """Yield the chunks of one American Legal HTML file in document order."""
     soup = BeautifulSoup(path.read_text(encoding="utf-8"), "lxml")
-    # drop the copy of each table's header rows kept for scrolling
-    for copy in soup.find_all("div", class_="xsl-table--header"):
-        copy.extract()
     records = soup.find_all("div", id=_RECORD_ID)
     if Path(row.source_path).name.startswith("AB-"):
         yield from _bulletin_chunks(row, records)
@@ -202,10 +227,47 @@ def _record_text(record: Tag) -> str:
     for line in record.get_text().split(_ROW_BREAK):
         line = " ".join(_INTERPRETATIONS.sub("", line).split())
         if line:
-            lines.append(line)
-    text = "\n".join(lines)
-    text = _MARKER.sub(_MARKER_TEXT, text)
-    return fix_section_spaces(text)
+            lines.append(fix_section_spaces(_MARKER.sub(_MARKER_TEXT, line)))
+    return "\n".join(lines)
+
+
+def _table_head(record: Tag) -> tuple[int, int]:
+    """Count the caption lines and header rows a table record starts with; drop the header copy."""
+    captions = 0
+    header = 0
+    for table in record.find_all("table"):
+        if table.find_parent("table") is not None or table.find_parent(class_=_HEADER_COPY):
+            continue
+        if len(table.find_all(["td", "th"])) == 1:
+            captions += len(_table_rows(table))  # a one-cell table above the rows: "Table 731. …"
+            continue
+        copy = None
+        scroll = table.find_parent("scrolltable")
+        if scroll is not None:
+            copy = scroll.find(class_=_HEADER_COPY)
+        header = 1  # a table the site keeps no copy of starts with one header row
+        if copy is not None:
+            header = max(1, len(_table_rows(copy)))
+        break
+    for copy in record.find_all(class_=_HEADER_COPY):
+        copy.extract()
+    if header == 0:
+        return 0, 0
+    return captions, header
+
+
+def _table(text: str, head: tuple[int, int]) -> _Table | None:
+    """Split a table record's lines into caption, header and rows; ``None`` for other records."""
+    captions, header = head
+    lines = text.split("\n")
+    if header > 0 and captions == 0 and _CAPTION.match(lines[0]) and " | " not in lines[0]:
+        captions = 1  # the caption is the first row: "Table 735. INNER BALBOA …"
+        if header > 1:
+            header -= 1  # the header copy has the caption row too
+    end = captions + header
+    if header == 0 or len(lines) < end:
+        return None
+    return _Table(" ".join(lines[:captions]), lines[captions:end], lines[end:])
 
 
 def _table_rows(table: Tag) -> list[str]:
@@ -243,6 +305,7 @@ def _read_records(records: Sequence[Tag]) -> list[_Record]:
             kind = "explanation"
         else:
             kind = "text"
+        head = _table_head(record)  # first: it drops the header copy
         bold = _leading_bold(record)  # before _record_text changes the record
         text = _record_text(record)
         if kind == "text" and _UNMARKED_EXPLANATION.match(text):
@@ -252,7 +315,7 @@ def _read_records(records: Sequence[Tag]) -> list[_Record]:
         if kind == "text" and _HISTORY_NOTE.match(text):
             continue
         if text:
-            result.append(_Record(record["id"], kind, level, text, bold))
+            result.append(_Record(record["id"], kind, level, text, bold, _table(text, head)))
     return result
 
 
@@ -319,7 +382,7 @@ def _sections(records: Sequence[_Record]) -> list[_Section]:
             if explanation is not None:
                 _add_explanation(current, explanation)
                 explanation = None
-            current.paragraphs.append(record.text)
+            current.paragraphs.append(_Paragraph(record.text, record.table))
             continue
 
         skipping = section.number is None and section.title.startswith(_CONTENTS_HEADING)
@@ -408,7 +471,7 @@ def _paragraph_section(record: _Record, section_number: str | None) -> _Section 
     level = _NUMBERED_LEVEL + number.count(".") - section_number.count(".")
     section = _Section(level, number, title, f"{number} {title}", record.rid, is_paragraph=True)
     if body:
-        section.paragraphs.append(marker + body)
+        section.paragraphs.append(_Paragraph(marker + body))
     return section
 
 
@@ -539,12 +602,15 @@ def _code_chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chu
     make_ids = ChunkIdMaker(row.file_id)
     for n, section in enumerate(sections):
         if _has_subsections(sections, n):
-            body_tokens = count_tokens(" ".join(section.paragraphs))
+            texts = []
+            for paragraph in section.paragraphs:
+                texts.append(paragraph.text)
+            body_tokens = count_tokens(" ".join(texts))
             if body_tokens < _HEADING_ONLY_TOKENS:
                 section.heading_only = True
                 continue
 
-        parts = split_long(section.paragraphs)
+        parts = _parts(section.paragraphs)
         if not parts:
             parts = [section.title]  # "[Repealed.]": the title is all there is
         number = section.number
@@ -597,21 +663,85 @@ def _heading_path(section: _Section) -> tuple[str, ...]:
     return tuple(labels)
 
 
+def _parts(paragraphs: Sequence[_Paragraph]) -> list[str]:
+    """Pack paragraphs into parts; each table gets parts of its own, with its notes."""
+    parts: list[str] = []
+    run: list[str] = []  # text paragraphs waiting to be packed
+    last_caption = ""
+    last_lines: list[str] = []  # the lines of the table right before, if no text came between
+    index = 0
+    while index < len(paragraphs):
+        paragraph = paragraphs[index]
+        index += 1
+        if paragraph.table is None:
+            run.append(paragraph.text)
+            last_lines = []
+            continue
+        table = paragraph.table
+        caption = table.caption
+        if not caption and run and _CAPTION.match(run[-1].split("\n")[-1]):
+            before, _, caption = run.pop().rpartition("\n")  # the last line of the text above
+            if before:
+                run.append(before)
+        elif not caption and table.header[0] in last_lines:
+            caption = last_caption  # Table 731 goes on in the next record, which repeats a row
+        lead = ""
+        if run and run[-1].endswith(":"):
+            lead = run.pop()  # "… listed in Table 155(r)(1) below:"
+        rows = list(table.rows)
+        in_notes = False
+        while index < len(paragraphs):
+            text = paragraphs[index].text
+            if _TABLE_NOTE.match(text):
+                in_notes = True
+            elif not in_notes or not _NUMBERED_NOTE.match(text):
+                break
+            rows.append(text)
+            index += 1
+        parts.extend(split_long(run))
+        run = []
+        parts.extend(_table_parts(lead, caption, table.header, rows))
+        last_caption = caption
+        last_lines = [*table.header, *rows]
+    parts.extend(split_long(run))
+    return parts
+
+
+def _table_parts(lead: str, caption: str, header: list[str], rows: list[str]) -> list[str]:
+    """Pack one table's rows into parts that each start with its caption and header rows."""
+    head = "\n".join(header)
+    if caption:
+        head = f"{caption}\n{head}"
+    first = head
+    if lead:
+        first = f"{lead}\n{head}"  # only the first part has the lead-in
+    budget = _LIMIT - count_tokens(first) - 1  # - 1 for the line break after the header
+    if not rows or budget < _LIMIT // 2:  # a header-only or very wide table: pack it as text
+        return split_long([lead, head, *rows])
+    pieces = split_long(rows, limit=budget)
+    parts = [f"{first}\n{pieces[0]}"]
+    for piece in pieces[1:]:
+        parts.append(f"{head}\n{piece}")
+    return parts
+
+
 def _bulletin_chunks(row: ManifestRow, records: Sequence[Tag]) -> Iterator[Chunk]:
     """Turn one Administrative Bulletin into chunks, split by paragraph."""
     paragraphs = []
     for record in records[1:]:
+        head = _table_head(record)  # first: it drops the header copy
         header = _header_lines(record)
         if header is not None:
-            paragraphs.extend(header)
+            for line in header:
+                paragraphs.append(_Paragraph(line))
             continue
         text = _record_text(record)
         if _SIGNATURE.match(text):
             break
         if text:
-            paragraphs.append(text)
+            paragraphs.append(_Paragraph(text, _table(text, head)))
 
-    parts = split_long(paragraphs)
+    parts = _parts(paragraphs)
     rid = records[0]["id"]
     stem = Path(row.source_path).stem
     ids = ChunkIdMaker(row.file_id).ids(stem, rid.removeprefix("rid-"), len(parts))

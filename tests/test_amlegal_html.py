@@ -269,6 +269,81 @@ def test_table_rows_and_header_copy(tmp_path):
     assert chunk.text == "Value | Charge\n$1 to $500 | $10"
 
 
+def table_html(rows, header_copy=0):
+    """A table with one ``<tr>`` per row; ``header_copy`` rows are copied for scrolling."""
+    html_rows = []
+    for row in rows:
+        cells = ""
+        for cell in row.split(" | "):
+            cells += f"<td>{cell}</td>"
+        html_rows.append(f"<tr>{cells}</tr>")
+    body = "".join(html_rows)
+    body = f'<div class="xsl-table xsl-table--body"><table><tbody>{body}</tbody></table></div>'
+    if header_copy == 0:
+        return f"<div>{body}</div>"
+    copy = "".join(html_rows[:header_copy])
+    copy = f'<div class="xsl-table xsl-table--header"><table><tbody>{copy}</tbody></table></div>'
+    return f"<div><scrolltable>{copy}{body}</scrolltable></div>"
+
+
+def test_long_table_repeats_caption_and_header(tmp_path):
+    caption = table_html(["Table 110A. SAMPLE CHARGES"])
+    header = ["Sample District", "Use | Charge"]
+    first_rows = []
+    for n in range(60):
+        first_rows.append(f"Use A{n} | The charge for use A{n} is " + "ten dollars " * 8)
+    next_rows = []
+    for n in range(10):
+        next_rows.append(f"Use B{n} | The charge for use B{n} is twenty dollars")
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 110A – CHARGE TABLES</h5>"),
+            record(3, "rbox Normal-Level", "<div>The charges are as follows:</div>"),
+            record(4, "rbox Normal-Level", caption + table_html(header + first_rows, 2)),
+            # the same table goes on in the next record, with its header but no caption
+            record(5, "rbox Normal-Level", table_html(["Use | Charge", *next_rows], 1)),
+            record(6, "rbox Normal-Level", "<div>* Not listed below.</div>"),
+            record(7, "rbox Normal-Level", "<div>(1) Sample note.</div>"),
+            record(8, "rbox Normal-Level", "<div>Sample text after the table.</div>"),
+        ],
+    )
+    texts = []
+    lines = []
+    for chunk in chunks:
+        assert chunk.tokens <= 1024
+        texts.append(chunk.text)
+        lines.extend(chunk.text.split("\n"))
+    head = "Table 110A. SAMPLE CHARGES\nSample District\nUse | Charge\n"
+    assert len(texts) == 4
+    assert texts[0].startswith("The charges are as follows:\n" + head + "Use A0 |")
+    assert texts[1].startswith(head)
+    assert texts[2].startswith("Table 110A. SAMPLE CHARGES\nUse | Charge\nUse B0 |")
+    assert texts[2].endswith(
+        "Use B9 | The charge for use B9 is twenty dollars\n* Not listed below.\n(1) Sample note."
+    )
+    assert texts[3] == "Sample text after the table."
+    for row in first_rows + next_rows:
+        assert lines.count(row.strip()) == 1  # no row is lost or cut
+
+
+def test_table_caption_written_above_stays_with_the_table(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 110A – CHARGE TABLES</h5>"),
+            record(3, "rbox Normal-Level", "<div>Sample text before the table.</div>"),
+            record(4, "rbox Normal-Level", "<div>Table 2. Sample Rates</div>"),
+            record(5, "rbox Normal-Level", table_html(["Rate | Value", "Low | 1", "High | 2"])),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:110A:0", "G99.1:110A:1"]
+    assert chunks[0].text == "Sample text before the table."
+    assert chunks[1].text == "Table 2. Sample Rates\nRate | Value\nLow | 1\nHigh | 2"
+
+
 def test_explanation_at_the_end_of_a_section_stays_with_it(tmp_path):
     chunks = parse_page(
         tmp_path,
