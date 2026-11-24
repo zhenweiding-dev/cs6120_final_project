@@ -10,17 +10,13 @@ Splitting:
   ``311``. The SF building-type codes follow the state code's SECTION numbering.
 - Subsections such as ``(a)(1)`` are body text, not headings; long sections are split at
   their boundaries.
-- Tables are chunks of their own, split by rows; each chunk starts with the caption and the
-  header rows (the rows the site keeps on screen when scrolling). Notes under a table
-  (``* Not listed below.``, ``(1) ...``) and a lead-in ending with a colon stay with it.
-- In a section of definitions (``Section 102 Definitions``), each term is a chunk of its
-  own and ends ``heading_path``. Terms are the bold words a paragraph starts with, or the
-  words in quotes where no term is bold (``“Affordable Price.”`` in Section 401).
-- Administrative Bulletins have no numbered sections. Lines in capitals (``PLAN CHECKING
-  PROCEDURE``) are section headings: each goes into ``heading_path`` and its section starts
-  a new chunk. Bulletins without them are split by paragraph. Their header is a table; its
-  number, date and title are already in the manifest's ``doc_title`` and ``version`` and
-  are not repeated in ``text``.
+- Tables are chunks of their own, split by rows; each chunk repeats the caption and the
+  header rows. A table's notes and the lead-in above it stay with it.
+- In a definitions section, each term is a chunk of its own and ends ``heading_path``.
+- Administrative Bulletins are split at their headings in capitals (``PLAN CHECKING
+  PROCEDURE``), which go into ``heading_path``; bulletins without them are split by
+  paragraph. The number, date and title in their header table are already in
+  ``doc_title`` and ``version`` and are not repeated in ``text``.
 
 Cleaning:
 
@@ -33,6 +29,8 @@ Cleaning:
   ...)``), editor's notes (mostly ``(See Interpretations related to this Section.)``),
   section lists, and the signature at the end of bulletins (``Originally Signed By:`` and
   the name).
+- Superscripts and subscripts are written with ``^`` and ``_`` (``m^2``, ``MCE_R``). A note
+  mark outside a table is dropped: its note is not in the export.
 - ``<Link class="Jump">`` text ends in newlines and tabs, which leave spaces inside section
   references (``Section 136 ,``); join them back.
 
@@ -92,7 +90,6 @@ _DROPPED_CLASSES = [
     "NewOrdNotice",
     "NewOrdPubNote",
     "Currency",
-    "Super",  # footnote marks
 ]
 
 _BLOCK_TAGS = ["div", "p", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th"]
@@ -103,6 +100,9 @@ _ROW_BREAK = "\x00"
 # "[ ← ]": where San Francisco deleted state code text
 _MARKER = re.compile(r"\[\s*←\s*\]")
 _MARKER_TEXT = "[←]"
+_SUPERSCRIPT = re.compile(r"vertical-align:\s*super")
+_SUBSCRIPT = re.compile(r"vertical-align:\s*sub")
+_TITLE_NOTE = re.compile(r"\s*\^\S+$")  # "… SIZE LIMITS.]^1"
 
 # "SEC. 311.  PERMIT REVIEW PROCEDURES."
 _SEC_HEADING = re.compile(r"^SEC\.?\s+(?P<number>\d[0-9A-Z.\-]*?)\.?\s+(?P<title>.+)$")
@@ -139,17 +139,16 @@ _INTERPRETATIONS = re.compile(r"\(See Interpretations related to this Section\.?
 _SECTION_LISTS = ["ChapAn", "ChapAn-center"]
 _CONTENTS_HEADING = "APPENDICES TO "  # "APPENDICES TO ARTICLE 10" lists the appendices after it
 
-_LIMIT = 1024  # tokens per chunk, the default of split_long
+_LIMIT = 1024  # tokens per chunk
 # the copy of a table's header rows that the site keeps on screen when scrolling
 _HEADER_COPY = "xsl-table--header"
-# a caption above a table or in its first row: "Table 151.1-1 OFF-STREET PARKING …", "Figure 3: …"
+# a caption: "Table 151.1-1 OFF-STREET PARKING …", "Figure 3: …"
 _CAPTION = re.compile(r"^(?:TABLE|FIGURE)\s", re.IGNORECASE)
-# a note under a table: "* Not listed below.", "Notes:"; the numbered notes after it: "(1) P if …"
-_TABLE_NOTE = re.compile(r"^(?:\*|Notes?:)", re.IGNORECASE)
-_NUMBERED_NOTE = re.compile(r"^\((\d+)\)\s")
-# a section of definitions: "Definitions", "Sign Definitions", "Definitions (Add these definitions)"
+_TABLE_NOTE = re.compile(r"^(?:\*|Notes?:)", re.IGNORECASE)  # "* Not listed below.", "Notes:"
+_NUMBERED_NOTE = re.compile(r"^\((\d+)\)\s")  # "(1) P if …"
+# "Definitions", "Sign Definitions"; not "Definitions and Standards"
 _DEFINITIONS_TITLE = re.compile(r"\bDefinitions?(?: \(.*\))?$", re.IGNORECASE)
-# a term in quotes: "“Affordable Price.” The price …", "(a) “Additional office space” shall mean"
+# "“Affordable Price.” The price …", "(a) “Approval period” shall mean …"
 _QUOTED_TERM = re.compile(r"^(?:\([0-9A-Za-z]+\)\s*)?[“\"]([^”\"]+)[”\"]")
 
 _SIGNATURE = re.compile(
@@ -157,11 +156,10 @@ _SIGNATURE = re.compile(
 )
 _HEADER_KEYS_DROPPED = ("NO.", "DATE", "TITLE")
 _BULLETIN_HEADINGS = ("Administrative Bulletins",)
-# a section heading of a bulletin, a line in capitals: "PLAN CHECKING PROCEDURE", "1. SCOPE";
-# four capitals in a row leave out "AND" between two conditions and "L = 1 – (P’ / P),"
+# a heading in capitals: "PLAN CHECKING PROCEDURE"; not "AND" or "L = 1 – (P’ / P),"
 _SECTION_HEADING = re.compile(r"^[^a-z]*[A-Z]{4}[^a-z]*$")
-_SECTION_HEADING_LENGTH = 150  # characters: some headings in AB-046 are over 120
-_CONTENTS = "CONTENTS"  # a heading over a list of the sections, as in AB-112
+_SECTION_HEADING_LENGTH = 150  # characters; headings in AB-046 reach 123
+_CONTENTS = "CONTENTS"  # the heading of the list of sections in AB-112
 # a page header or footer: "AB-112 2025 SAN FRANCISCO BUILDING CODE", "7/1/2026 (S-2) Page 112-1"
 _PAGE_LINE = re.compile(r"^AB-\d+ \d{4} SAN FRANCISCO BUILDING CODE$|^\S+ \(S-\d+\) Page \d+-\d+$")
 
@@ -175,18 +173,16 @@ _WORD = re.compile(r"[A-Za-z][A-Za-z'’]*")
 
 @dataclass
 class _Table:
-    """A table record's lines; each chunk of the table starts with the caption and header."""
-
-    caption: str  # "Table 731. NORIEGA …"; empty when the caption is a heading or missing
+    caption: str  # "Table 731. NORIEGA …", or ""
     header: list[str]
-    rows: list[str]  # the other rows, then any notes in the same record
+    rows: list[str]  # with any notes in the same record
 
 
 @dataclass
 class _Paragraph:
     text: str
     table: _Table | None = None
-    bold: str = ""  # the bold text it starts with: "Accessory Use."
+    bold: str = ""  # "Accessory Use."
     rid: str = ""
 
 
@@ -264,7 +260,7 @@ def _table_head(record: Tag) -> tuple[int, int]:
         scroll = table.find_parent("scrolltable")
         if scroll is not None:
             copy = scroll.find(class_=_HEADER_COPY)
-        header = 1  # a table the site keeps no copy of starts with one header row
+        header = 1  # without a copy, the first row
         if copy is not None:
             header = max(1, len(_table_rows(copy)))
         break
@@ -280,13 +276,31 @@ def _table(text: str, head: tuple[int, int]) -> _Table | None:
     captions, header = head
     lines = text.split("\n")
     if header > 0 and captions == 0 and _CAPTION.match(lines[0]) and " | " not in lines[0]:
-        captions = 1  # the caption is the first row: "Table 735. INNER BALBOA …"
+        captions = 1  # "Table 735. INNER BALBOA …" as the first row
         if header > 1:
             header -= 1  # the header copy has the caption row too
     end = captions + header
     if header == 0 or len(lines) < end:
         return None
     return _Table(" ".join(lines[:captions]), lines[captions:end], lines[end:])
+
+
+def _mark_scripts(record: Tag) -> None:
+    """Write superscripts and subscripts with ``^`` and ``_``: ``m^2``, ``MCE_R``."""
+    for tag in record.find_all(True):
+        mark = ""
+        if "Super" in tag.get("class", []):
+            if tag.find_parent("table") is None:
+                tag.extract()  # "loses,¹": its note on the wording is not in the export
+                continue
+            mark = "^"  # a table note: "C^1"
+        elif _SUPERSCRIPT.search(tag.get("style", "")):
+            mark = "^"
+        elif _SUBSCRIPT.search(tag.get("style", "")):
+            mark = "_"
+        text = tag.get_text().strip()
+        if mark and text:
+            tag.string = mark + text
 
 
 def _table_rows(table: Tag) -> list[str]:
@@ -324,7 +338,8 @@ def _read_records(records: Sequence[Tag]) -> list[_Record]:
             kind = "explanation"
         else:
             kind = "text"
-        head = _table_head(record)  # first: it drops the header copy
+        head = _table_head(record)
+        _mark_scripts(record)
         bold = _leading_bold(record)  # before _record_text changes the record
         text = _record_text(record)
         if kind == "text" and _UNMARKED_EXPLANATION.match(text):
@@ -523,19 +538,18 @@ def _parse_heading(text: str) -> tuple[str | None, str, str]:
 
     match = _LEVEL_HEADING.match(text)
     if match:
-        number = match["number"]
+        number = f"{match['keyword'].capitalize()} {match['number']}"  # "Chapter 3", not "3"
         title = _clean_title(match["title"])
-        name = f"{match['keyword'].capitalize()} {number}{match['colon']}"
-        return number, title, f"{name} {title}"
+        return number, title, f"{number}{match['colon']} {title}"
 
     title = _clean_title(text)
     return None, title, title
 
 
 def _clean_title(text: str) -> str:
-    """Drop ``[←]`` markers, dashes and the final period from a title."""
+    """Drop ``[←]`` markers, a note mark, dashes and the final period from a title."""
     text = text.replace(_MARKER_TEXT, " ")
-    text = " ".join(text.split())
+    text = _TITLE_NOTE.sub("", " ".join(text.split()))
     return text.strip(" .–—-")
 
 
@@ -625,9 +639,11 @@ def _code_chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chu
             texts = []
             for paragraph in section.paragraphs:
                 texts.append(paragraph.text)
-            body_tokens = count_tokens(" ".join(texts))
-            if body_tokens < _HEADING_ONLY_TOKENS:
+            body = " ".join(texts)
+            if count_tokens(body) < _HEADING_ONLY_TOKENS:
                 section.heading_only = True
+                if body:
+                    section.label = f"{section.label}: {body}"  # its subsections carry the text
                 continue
 
         if _DEFINITIONS_TITLE.search(section.title):
@@ -731,7 +747,7 @@ def _terms(paragraphs: Sequence[_Paragraph]) -> list[str]:
         quoted_terms.append(quoted)
         if bold:
             found_bold = True
-    # a section writes its terms one way: "(b) "Guests" shall mean …" in §102 is part of a term
+    # one way per section: in §102, "(b) "Guests" shall mean …" is inside a bold term
     if found_bold:
         return bold_terms
     return quoted_terms
@@ -754,17 +770,17 @@ def _parts(paragraphs: Sequence[_Paragraph]) -> list[str]:
         table = paragraph.table
         caption = table.caption
         if not caption and run and _CAPTION.match(run[-1].split("\n")[-1]):
-            before, _, caption = run.pop().rpartition("\n")  # the last line of the text above
+            before, _, caption = run.pop().rpartition("\n")  # "Commentary: …\nTable B5.1.3.3. …"
             if before:
                 run.append(before)
         elif not caption and table.header[0] in last_lines:
-            caption = last_caption  # Table 731 goes on in the next record, which repeats a row
+            caption = last_caption  # Table 731 goes on in the next record
         leads = []
         while run and run[-1].endswith(":"):
             leads.insert(0, run.pop())  # "… listed in Table 155(r)(1) below:"
         rows = list(table.rows)
         in_notes = False
-        number = 0  # of the last numbered note: "(3)" after "(16)" is the section's own text
+        number = 0  # the last note number; "(3)" after "(16)" is body text
         while index < len(paragraphs):
             text = paragraphs[index].text
             numbered = _NUMBERED_NOTE.match(text)
@@ -803,7 +819,7 @@ def _table_parts(lead: str, caption: str, header: list[str], rows: list[str]) ->
         head = f"{caption}\n{head}"
     first = head
     if lead:
-        first = f"{lead}\n{head}"  # only the first part has the lead-in
+        first = f"{lead}\n{head}"
     budget = _LIMIT - count_tokens(first) - 1  # - 1 for the line break after the header
     if not rows or budget < _LIMIT // 2:  # a header-only or very wide table: pack it as text
         return split_long([lead, head, *rows])
@@ -819,7 +835,8 @@ def _bulletin_sections(records: Sequence[Tag]) -> list[_Section]:
     sections = [_Section(0, None, "", "", records[0]["id"])]
     skipping = False  # in a list of the sections
     for record in records[1:]:
-        head = _table_head(record)  # first: it drops the header copy
+        head = _table_head(record)
+        _mark_scripts(record)
         header = _header_lines(record)
         if header is not None:
             for line in header:

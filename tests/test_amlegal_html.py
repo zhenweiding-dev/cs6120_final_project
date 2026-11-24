@@ -96,7 +96,7 @@ def test_planning_code_section(tmp_path):
     )
     assert chunk_ids(chunks) == ["G99.1:301:0"]
     chunk = chunks[0]
-    # "RTO" is never in lowercase in the text, so it stays in capitals
+    # "RTO" never appears in lowercase
     assert (chunk.section, chunk.section_title) == ("301", "Review in RTO Areas")
     assert chunk.heading_path == ("Article 3: Sample Procedures",)
     assert chunk.text == "(a) Purpose. A sample purpose.\n(b) See Section 136, as needed."
@@ -144,20 +144,20 @@ def test_parent_paragraph_is_in_heading_path_only_without_its_own_chunk(tmp_path
         [
             record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
             record(2, "Section toc-destination rbox", "<h5>SECTION 101A – SAMPLE TITLE</h5>"),
-            record(3, "rbox Normal-Level", f"<div>{bold('101A.4 Effective date.')}</div>"),
+            record(3, "rbox Normal-Level", f"<div>{bold('101A.4 Effective date.')} In 2026.</div>"),
             record(4, "rbox Normal-Level", f"<div>{bold('101A.4.1 Rule.')} It applies.</div>"),
             record(5, "rbox Normal-Level", f"<div>{bold('101A.5 Scope.')} {long_body}</div>"),
             record(6, "rbox Normal-Level", f"<div>{bold('101A.5.1 Rule.')} It applies.</div>"),
         ],
     )
     assert chunk_ids(chunks) == ["G99.1:101A.4.1:0", "G99.1:101A.5:0", "G99.1:101A.5.1:0"]
-    # 101A.4 is a heading only, so it goes into the heading_path
+    # 101A.4 has no chunk: its heading and short text go into the heading_path
     assert chunks[0].heading_path == (
         "Chapter 1A Sample Administration",
         "Section 101A Sample Title",
-        "101A.4 Effective date",
+        "101A.4 Effective date: In 2026.",
     )
-    # 101A.5 is a chunk of its own, so it is left out
+    # 101A.5 has a chunk of its own
     assert chunks[2].heading_path == (
         "Chapter 1A Sample Administration",
         "Section 101A Sample Title",
@@ -221,6 +221,18 @@ def test_repealed_section_repeated_number_and_skipped_parts(tmp_path):
     assert chunks[3].text == "Second sample findings."
 
 
+def test_chapter_with_its_own_text_is_named_with_the_word_chapter(tmp_path):
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 3 OCCUPANCY CLASSIFICATION</h2>"),
+            record(2, "rbox Normal-Level", '<div class="Italics">No Sample Amendments</div>'),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:Chapter 3:0"]
+    assert (chunks[0].section, chunks[0].section_title) == ("Chapter 3", "Occupancy Classification")
+
+
 def test_state_code_note_keeps_its_name_in_capitals(tmp_path):
     chunks = parse_page(
         tmp_path,
@@ -241,34 +253,6 @@ def test_state_code_note_keeps_its_name_in_capitals(tmp_path):
     assert chunk.text == "This code appendix is not adopted here"
 
 
-def test_table_rows_and_header_copy(tmp_path):
-    header_copy = (
-        '<div class="xsl-table xsl-table--header"><table><tbody>'
-        "<tr><td>Value</td><td>Charge</td></tr></tbody></table></div>"
-    )
-    body = (
-        '<div class="xsl-table xsl-table--body"><table><tbody>'
-        "<tr><td>Value</td><td>Charge</td></tr>"
-        "<tr><td><div>$1 to $500</div></td><td></td><td>$10</td></tr>"
-        "<tr><td>Editor’s Note: The charge was amended.</td></tr></tbody></table></div>"
-    )
-    table = f"<div><scrolltable>{header_copy}{body}</scrolltable></div>"
-    chunks = parse_page(
-        tmp_path,
-        [
-            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
-            record(2, "Section toc-destination rbox", "<h5>SECTION 110A – CHARGE TABLES</h5>"),
-            record(3, "SubSection toc-destination rbox", "<h5>TABLE 1A-A – PERMIT CHARGES</h5>"),
-            record(4, "rbox Normal-Level", table),
-        ],
-    )
-    assert chunk_ids(chunks) == ["G99.1:TABLE 1A-A:0"]
-    chunk = chunks[0]
-    assert chunk.section_title == "Permit Charges"
-    assert chunk.heading_path == ("Chapter 1A Sample Administration", "Section 110A Charge Tables")
-    assert chunk.text == "Value | Charge\n$1 to $500 | $10"
-
-
 def table_html(rows, header_copy=0):
     """A table with one ``<tr>`` per row; ``header_copy`` rows are copied for scrolling."""
     html_rows = []
@@ -284,6 +268,52 @@ def table_html(rows, header_copy=0):
     copy = "".join(html_rows[:header_copy])
     copy = f'<div class="xsl-table xsl-table--header"><table><tbody>{copy}</tbody></table></div>'
     return f"<div><scrolltable>{copy}{body}</scrolltable></div>"
+
+
+def test_table_rows_and_header_copy(tmp_path):
+    rows = ["Value | Charge", "$1 to $500 |  | $10", "Editor’s Note: The charge was amended."]
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 110A – CHARGE TABLES</h5>"),
+            record(3, "SubSection toc-destination rbox", "<h5>TABLE 1A-A – PERMIT CHARGES</h5>"),
+            record(4, "rbox Normal-Level", table_html(rows, 1)),
+        ],
+    )
+    assert chunk_ids(chunks) == ["G99.1:TABLE 1A-A:0"]
+    chunk = chunks[0]
+    assert chunk.section_title == "Permit Charges"
+    assert chunk.heading_path == ("Chapter 1A Sample Administration", "Section 110A Charge Tables")
+    assert chunk.text == "Value | Charge\n$1 to $500 | $10"
+
+
+def test_superscripts_and_subscripts(tmp_path):
+    def styled(text, align):
+        return f'<span style="vertical-align: {align};">{text}</span>'
+
+    note = '<span class="Super">1</span>'
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
+            record(
+                2,
+                "Section toc-destination rbox",
+                f"<h5>SECTION 110A – ROOMS{styled('1', 'super')}</h5>",
+            ),
+            # a note mark outside a table points to a note the export leaves out
+            record(
+                3,
+                "rbox Normal-Level",
+                f"<div>Rooms are 4 m{styled('2', 'super')} at V{styled('s30', 'sub')}.{note}</div>",
+            ),
+            record(4, "rbox Normal-Level", table_html(["Use | Charge", f"Shop{note} | $10"])),
+        ],
+    )
+    assert chunks[0].section_title == "Rooms"
+    assert chunks[0].text == "Rooms are 4 m^2 at V_s30."
+    assert chunks[1].text == "Use | Charge\nShop^1 | $10"
 
 
 def test_long_table_repeats_caption_and_header(tmp_path):
@@ -353,7 +383,7 @@ def test_caption_and_lead_ins_written_above_stay_with_the_table(tmp_path):
 
 
 def test_lead_in_ending_with_a_colon_stays_with_what_follows(tmp_path):
-    filler = "Sample words " * 507  # 1014 words: the lead-in alone would still fit after them
+    filler = "Sample words " * 507  # 1014 words: the lead-in alone would still fit
     chunks = parse_page(
         tmp_path,
         [
