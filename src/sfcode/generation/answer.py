@@ -17,6 +17,7 @@ from sfcode.schema import Chunk
 
 K = 5  # chunks given to the model
 _MAX_TOKENS = 800  # longest answer the model may write
+_TIMEOUT = 90  # seconds to wait for the model; the chat page gives up after 120
 NO_ANSWER = "NO_ANSWER"
 REFUSAL = "The regulations collected here do not answer this question."
 
@@ -90,7 +91,13 @@ def _complete(messages: list[dict[str, str]]) -> str:
     settings = load_settings()
     if settings.llm_base_url is None or settings.llm_model is None:
         raise RuntimeError("Set LLM_BASE_URL and LLM_MODEL in .env to the model endpoint")
-    client = OpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key)
+    # no retry: a second wait would pass the page's limit
+    client = OpenAI(
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
+        timeout=_TIMEOUT,
+        max_retries=0,
+    )
     response = client.chat.completions.create(
         model=settings.llm_model,
         messages=messages,
