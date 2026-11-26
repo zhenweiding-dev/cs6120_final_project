@@ -51,7 +51,8 @@ def test_reply_has_the_three_fields_and_the_cited_chunks_in_order():
 
 def test_question_with_no_matching_word_is_refused():
     data = TestClient(create_app(CHUNKS)).post("/ask", json={"question": "zzz"}).json()
-    assert data == {"answer": "", "citations": [], "refused": True, "sources": []}
+    # answer text is left out: answer generation explains a refusal in a sentence
+    assert (data["refused"], data["citations"], data["sources"]) == (True, [], [])
 
 
 def test_feedback_is_appended_to_the_file(tmp_path):
@@ -69,5 +70,5 @@ def test_real_chunks():
     if not chunks_dir.is_dir():
         pytest.skip(f"no chunks at {chunks_dir}")
     data = TestClient(create_app()).post("/ask", json={"question": "permit"}).json()
-    assert len(data["citations"]) == 5
+    assert 1 <= len(data["citations"]) <= 5  # a model cites only the chunks it uses
     assert [source["chunk_id"] for source in data["sources"]] == data["citations"]
