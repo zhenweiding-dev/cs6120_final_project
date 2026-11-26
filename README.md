@@ -24,6 +24,8 @@ came from, with the document, section, page and a link to the text online.
 | Tests on your machine, with the real data | `uv run --env-file .env pytest -rs` (`-rs` lists skipped tests and why) |
 | Lint | `uv run ruff check` |
 | Format | `uv run ruff format` |
+| Start the API (needs the chunks) | `uv run --env-file .env uvicorn sfcode.api.app:create_app --factory` |
+| Start the web page (in a second terminal, while the API runs) | `uv run --group ui streamlit run src/sfcode/ui/app.py` |
 
 ## Layout
 
@@ -45,11 +47,18 @@ src/sfcode/
       common.py            format-independent helpers shared by all parsers
   retrieval/
     base.py                Hit, the Retriever interface and the text every method indexes
+  api/
+    app.py                 POST /ask: answer, citations, refused and the cited chunks;
+                           POST /feedback: appends wrong-answer reports to build/feedback.jsonl
+  ui/
+    app.py                 Streamlit chat page; each [n] in a reply opens its source in a popup,
+                           and a flag under each reply sends a wrong-answer report
+    style.css              styles of the chat page and the popups
 tests/
 ```
 
-Retrieval methods, answer generation, the API, the UI, evaluation questions and deployment
-scripts get their own folders when work on them starts.
+Answer generation, evaluation questions and deployment scripts get their own folders when
+work on them starts.
 
 ## Development rules
 
@@ -63,7 +72,8 @@ scripts get their own folders when work on them starts.
   keep the merged `pyproject.toml` and run `uv lock` again instead of editing the lock file.
 - Model libraries (tokenizers, torch and the like) go in the `ml` dependency group:
   `uv add --group ml <package>`. CI does not install that group, so import them inside the
-  functions that use them, not at the top of a module.
+  functions that use them, not at the top of a module. The web page's libraries (streamlit,
+  httpx) follow the same rule in the `ui` group.
 - Commit messages are one English line that describes the change in behavior.
 - Never commit `data/`, `docs/`, `build/` or `.env`.
 - Tests use small synthetic samples only: no real regulation text and no personal
