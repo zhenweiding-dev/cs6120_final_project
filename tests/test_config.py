@@ -1,23 +1,25 @@
 from pathlib import Path
 
-from sfcode.config import Settings, load_settings
+from sfcode.config import load_settings
 
 
 def test_defaults_when_unset(monkeypatch):
     monkeypatch.delenv("DATA_DIR", raising=False)
     monkeypatch.delenv("CHUNKS_DIR", raising=False)
-    assert load_settings() == Settings(data_dir=Path("data"), chunks_dir=Path("build/chunks"))
+    settings = load_settings()
+    assert (settings.data_dir, settings.chunks_dir) == (Path("data"), Path("build/chunks"))
 
 
 def test_reads_variables(monkeypatch, tmp_path):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "shared drive" / "data"))
     monkeypatch.setenv("CHUNKS_DIR", str(tmp_path / "chunks"))
-    assert load_settings() == Settings(
-        data_dir=tmp_path / "shared drive" / "data", chunks_dir=tmp_path / "chunks"
-    )
+    settings = load_settings()
+    assert settings.data_dir == tmp_path / "shared drive" / "data"
+    assert settings.chunks_dir == tmp_path / "chunks"
 
 
 def test_blank_value_means_default(monkeypatch):
     monkeypatch.setenv("DATA_DIR", "")
     monkeypatch.setenv("CHUNKS_DIR", "  ")
-    assert load_settings() == Settings(data_dir=Path("data"), chunks_dir=Path("build/chunks"))
+    settings = load_settings()
+    assert (settings.data_dir, settings.chunks_dir) == (Path("data"), Path("build/chunks"))
