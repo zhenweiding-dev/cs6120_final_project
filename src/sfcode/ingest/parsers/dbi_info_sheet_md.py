@@ -6,6 +6,12 @@ PDF in ``_sources/``. The format is fixed: a ``<!-- page <PDF page> printed <pri
 block, header fields are ``LABEL: text`` paragraphs, and only the outermost sections are
 ``## <heading>``. Letterhead, footers, signatures and blank forms are already left out.
 
+Page breaks: a line cut by a page marker is joined back into one line when the line before
+has no sentence end, the new page does not start with a heading or a list item, and the new
+page starts in lower case or the line before ends with a lower-case word (``… However, an`` /
+``Accessory Dwelling Unit …``). Table rows are judged by their first cells and joined cell by
+cell. The joined line stays on the page it starts on.
+
 Splitting: one chunk per ``##`` section; the header fields and any text before the first
 ``##`` form the first chunk. The heading goes into ``heading_path`` and ``text`` holds the
 body, one line per paragraph or list item. A section over 1024 tokens is split at line
@@ -27,6 +33,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 
 from sfcode.ingest.parsers.common import (
@@ -44,6 +51,10 @@ from sfcode.schema import Chunk, Citation
 _PAGE = re.compile(r"^<!-- page (?P<page>\d+) printed (?P<printed>\S+) -->$")
 # the header fields that name the code a numbered sheet explains
 _CODE_FIELD = re.compile(r"^(SECTIONS INVOLVED|REFERENCE):")
+# a sentence or a lead-in ends here: "… the code.", "… as follows:", "… (Section 7057.)"
+_SENTENCE_END = re.compile(r"[.!?:;][\"”’)\]]*$")
+# a list item starts its own line: "• ", "o ", "☐ ", "1. ", "a. ", "iv. ", "a) ", "ii) ", "(1) "
+_ITEM = re.compile(r"^(?:[•o☐*-]|\d+\.|[A-Za-z]\.|[ivxIVX]+\.|[a-z]\)|[ivx]+\)|\(\w{1,4}\))\s")
 
 
 @dataclass
@@ -73,23 +84,64 @@ def parse(row: ManifestRow, path: Path) -> Iterator[Chunk]:
 def _read_lines(raw: Sequence[str]) -> tuple[list[_Line], dict[int, str | None]]:
     """Return the content lines with their pages, and the printed page number of each page.
 
-    Blank lines, the source line and the ``# <title>`` line are dropped.
+    Blank lines, the source line and the ``# <title>`` line are dropped; a line cut at a page
+    break is joined to the line before it.
     """
     lines = []
     printed: dict[int, str | None] = {}
     page = 0  # every file has a page marker before its first content line
+    page_start = False  # whether the next content line is the first on its page
     for line in raw:
         marker = _PAGE.match(line)
         if marker:
             page = int(marker["page"])
             printed[page] = None if marker["printed"] == "-" else marker["printed"]
+            page_start = True
             continue
         text = line.strip()
         # "<!-- source: ... -->" and the title, which is the same as doc_title
         if not text or text.startswith("<!--") or text.startswith("# "):
             continue
-        lines.append(_Line(text, page))
+        if page_start and lines and _cut_off(lines[-1].text, text):
+            lines[-1].text = _join(lines[-1].text, text)  # keeps the page the line starts on
+        else:
+            lines.append(_Line(text, page))
+        page_start = False
     return lines, printed
+
+
+def _cut_off(before: str, after: str) -> bool:
+    """Whether ``after``, the first line of a page, goes on with ``before`` from the page before.
+
+    A capital start alone is not enough: form names and titles run on without a period too.
+    """
+    if before.startswith("## ") or after.startswith("## "):
+        return False
+    row = " | " in before
+    if row != (" | " in after):
+        return False  # text goes on as text, and a table row as a row
+    if row:
+        # a row is cut in its first cell; an empty first cell is a table header printed again
+        before, after = _cells(before)[0], _cells(after)[0]
+    if not before or not after or _SENTENCE_END.search(before) or _ITEM.match(after):
+        return False
+    last = before.split()[-1]
+    return after[0].islower() or (last.isalpha() and last.islower())
+
+
+def _cells(row: str) -> list[str]:
+    """Split a table row at ``|`` into stripped cells; an empty cell is ``""``."""
+    return [cell.strip() for cell in row.split("|")]
+
+
+def _join(before: str, after: str) -> str:
+    """Join two halves of a line cut at a page break; table rows are joined cell by cell."""
+    if " | " not in before:
+        return f"{before} {after}"
+    # zip_longest pairs the cells and pads the shorter row with ""
+    pairs = zip_longest(_cells(before), _cells(after), fillvalue="")
+    cells = [f"{first} {second}".strip() for first, second in pairs]
+    return " ".join(" | ".join(cells).split())  # one space around each "|", as in the file
 
 
 def _sections(lines: Sequence[_Line]) -> list[_Section]:
