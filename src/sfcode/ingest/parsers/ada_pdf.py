@@ -12,6 +12,14 @@ Splitting:
 - An Advisory headed ``(Continued)`` on the next page joins the previous paragraph. A
   further note under the same number (``Advisory 206.2.1 … Exception 2.``, 11 cases) is a
   repeat: ``ChunkIdMaker`` adds ``@p`` plus its start page.
+- Each defined term of 106.5 (``Accessible. A site, …``) is a chunk of its own, with the
+  term last in ``heading_path``.
+
+Cleaning:
+
+- Superscripts are digits printed smaller and higher than the letter before them, written
+  with ``^``: ``m^2``, ``seats^1`` (a table note). The endings of ``2nd`` and ``3rd`` stay
+  as they are.
 
 Citation: ``pdf_page`` fills ``{pdf_page}`` in the template. Pages carry two or three
 printed numbering schemes, so ``printed_page`` is ``None``.
@@ -42,14 +50,15 @@ from sfcode.ingest.tokens import count_tokens
 from sfcode.manifest import ManifestRow
 from sfcode.schema import Chunk, Citation
 
-# the regulation text and the Standards; the other pages are covers, contents and the index
-_CONTENT_PAGES = ((10, 18), (23, 34), (41, 256))
-_BODY_TOP = 94  # headers end at y = 88, body text starts at 100
-_BODY_BOTTOM = 706  # body text ends at y = 699, footers start at 713
-_PARAGRAPH_GAP = 6  # lines are 1 to 3 points apart, paragraphs 12 or more
-_HEADING_ONLY_TOKENS = 20  # a heading with less body than this and subsections is no chunk
-_WORD_GAP = 1.5  # letters of a word touch, words are 3 points apart
-_COPY_PROBE = 40  # page 82 prints its text twice: the copy starts with the page's first chars
+_CONTENT_PAGES = ((10, 18), (23, 34), (41, 256))  # pages of the regulation text and the Standards
+_BODY_TOP = 94  # points from the page top to where body text starts
+_BODY_BOTTOM = 706  # points from the page top to where body text ends
+_PARAGRAPH_GAP = 6  # points between lines; a larger gap starts a new paragraph
+_HEADING_ONLY_TOKENS = 20  # a heading with subsections and fewer tokens of text is no chunk
+_WORD_GAP = 1.5  # points between letters; a larger gap starts a new word
+_COPY_PROBE = 40  # characters compared to find a page that prints its text twice
+_SCRIPT_RATIO = 0.9  # a superscript digit is under 0.9 of the size of the letter before it
+_DEFINITIONS = "106.5"  # the section of defined terms
 
 # "§ 35.151 New construction and alterations."
 _PART = re.compile(r"^§ (?P<number>\d+\.\d+) (?P<title>.+?)\.?$")
@@ -124,8 +133,24 @@ def _read_pages(pdf: pdfplumber.PDF) -> list[_Line]:
             page = _first_copy(page)
             x0, top, x1, _ = page.bbox
             page = page.crop((x0, top + _BODY_TOP, x1, top + _BODY_BOTTOM))
+            _mark_superscripts(page)  # before any text is read: the page keeps what it reads
             lines.extend(_page_lines(page, number))
     return lines
+
+
+def _mark_superscripts(page: Page) -> None:
+    """Write superscript digits with ``^`` in the page's characters: ``m^2``, ``seats^1``."""
+    previous = None
+    for char in page.chars:
+        if previous is not None and char["text"].isdigit():
+            smaller = char["size"] < _SCRIPT_RATIO * previous["size"]
+            higher = char["bottom"] < previous["bottom"]  # not "101" under a chapter title
+            if smaller and higher:
+                char["text"] = "^" + char["text"]
+                # on the line of the letter before it: "Slope^1", not "^1 Slope"
+                char["top"] = previous["top"]
+                char["bottom"] = previous["bottom"]
+        previous = char
 
 
 def _first_copy(page: Page) -> Page:
@@ -380,21 +405,19 @@ def _chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chunk]:
 
         heading_path = [section.top]
         for parent in parents:
-            heading_path.append(f"{_label_number(parent)} {parent.title}")
+            heading_path.append(_label(parent))
 
-        texts = []
-        starts = []  # (text, page) of each paragraph
-        for paragraph in section.paragraphs:
-            texts.append(paragraph.text)
-            starts.append((paragraph.text, paragraph.page))
-        parts = split_long(texts)
-        pages = part_pages(parts, starts)
+        parts, pages, terms = _parts(section)
         if not parts:
             parts = [section.title]  # "Reserved": the title is all there is
             pages = [section.page]
+            terms = [""]
         pages[0] = section.page
         ids = make_ids.ids(section.number, f"p{section.page}", len(parts))
-        for chunk_id, text, page in zip(ids, parts, pages, strict=True):
+        for chunk_id, text, page, term in zip(ids, parts, pages, terms, strict=True):
+            path = tuple(heading_path)
+            if term:
+                path = (*heading_path, term)
             citation = Citation(
                 url=fill_url(row.citation_url_template, pdf_page=page),
                 pdf_page=page,
@@ -405,12 +428,36 @@ def _chunks(row: ManifestRow, sections: Sequence[_Section]) -> Iterator[Chunk]:
                 **copied,
                 section=section.number,
                 section_title=section.title,
-                heading_path=tuple(heading_path),
+                heading_path=path,
                 text=text,
                 citation=citation,
                 labels=labels,
                 tokens=count_tokens(text),
             )
+
+
+def _parts(section: _Section) -> tuple[list[str], list[int], list[str]]:
+    """Split a section into chunk texts, their pages and their terms (in 106.5 only)."""
+    groups: list[tuple[str, list[_Paragraph]]] = [("", section.paragraphs)]
+    if section.number == _DEFINITIONS:
+        groups = []
+        for paragraph in section.paragraphs:
+            term = paragraph.text.split(". ", 1)[0]  # "Accessible. A site, …"
+            groups.append((term, [paragraph]))
+    parts = []
+    pages = []
+    terms = []
+    for term, paragraphs in groups:
+        texts = []
+        starts = []  # (text, page) of each paragraph
+        for paragraph in paragraphs:
+            texts.append(paragraph.text)
+            starts.append((paragraph.text, paragraph.page))
+        pieces = split_long(texts)
+        parts.extend(pieces)
+        pages.extend(part_pages(pieces, starts))
+        terms.extend([term] * len(pieces))
+    return parts, pages, terms
 
 
 def _next_section(sections: Sequence[_Section], n: int) -> _Section | None:
@@ -424,10 +471,14 @@ def _next_section(sections: Sequence[_Section], n: int) -> _Section | None:
 def _heading_only(section: _Section, following: _Section | None) -> bool:
     if following is None or not _is_inside(following.number, section.number):
         return False
+    return count_tokens(_body(section)) < _HEADING_ONLY_TOKENS
+
+
+def _body(section: _Section) -> str:
     texts = []
     for paragraph in section.paragraphs:
         texts.append(paragraph.text)
-    return count_tokens(" ".join(texts)) < _HEADING_ONLY_TOKENS
+    return " ".join(texts)
 
 
 def _is_inside(number: str, parent: str) -> bool:
@@ -435,7 +486,13 @@ def _is_inside(number: str, parent: str) -> bool:
     return number.startswith(parent + ".") or number.startswith(parent + "(")
 
 
-def _label_number(section: _Section) -> str:
+def _label(section: _Section) -> str:
+    """A heading-only section in ``heading_path``, with its short text if it has one."""
+    number = section.number
     if section.kind == "part":
-        return f"§ {section.number}"
-    return section.number
+        number = f"§ {number}"
+    label = f"{number} {section.title}"
+    body = _body(section)
+    if body:
+        label = f"{label}: {body}"
+    return label
