@@ -6,10 +6,13 @@ import pytest
 from sfcode.ingest.parsers import common
 from sfcode.ingest.parsers.common import (
     ChunkIdMaker,
+    count_hyphens,
     fill_url,
     fix_section_spaces,
     join_broken_lines,
     manifest_fields,
+    paragraph_text,
+    part_pages,
     split_long,
 )
 from sfcode.ingest.tokens import count_tokens
@@ -100,8 +103,17 @@ def test_split_long_with_the_real_tokenizer():
 
     assert len(parts) > 1
     for part in parts:
-        assert count_tokens(part) <= 512
+        assert count_tokens(part) <= 1024
     assert " ".join(parts).split() == paragraph.split()
+
+
+def test_part_pages_give_the_page_of_the_paragraph_a_part_starts_in():
+    paragraphs = [("First rule.", 1), ("Second rule. It goes on.", 1), ("Third rule.", 2)]
+    whole_paragraphs = ["First rule.\nSecond rule. It goes on.", "Third rule."]
+    assert part_pages(whole_paragraphs, paragraphs) == [1, 2]
+    # a part cut inside a long paragraph gets the page that paragraph starts on
+    cut_inside = ["First rule.\nSecond rule.", "It goes on.\nThird rule."]
+    assert part_pages(cut_inside, paragraphs) == [1, 1]
 
 
 @pytest.mark.parametrize(
@@ -119,6 +131,15 @@ def test_join_broken_lines(text, joined):
     assert join_broken_lines(text) == joined
 
 
+def test_join_broken_lines_follows_the_spelling_in_the_file():
+    counts = count_hyphens("a fire-resistance rating\nthe maximum\ndisplace-ment, displacement")
+    assert join_broken_lines("fire-\nresistance", counts) == "fire-resistance"  # hyphen in file
+    assert join_broken_lines("maxi-\nmum", counts) == "maximum"  # one word in the file
+    assert join_broken_lines("displace-\nment", counts) == "displacement"  # 1 vs 1: no hyphen
+    assert join_broken_lines("real-\ntime", counts) == "realtime"  # neither spelling
+    assert join_broken_lines("real-\ntime", counts, keep_unknown=True) == "real-time"
+
+
 @pytest.mark.parametrize(
     ("text", "fixed"),
     [
@@ -133,6 +154,11 @@ def test_join_broken_lines(text, joined):
 )
 def test_fix_section_spaces(text, fixed):
     assert fix_section_spaces(text) == fixed
+
+
+def test_paragraph_text_joins_lines_and_broken_words():
+    lines = ["Doors shall be oper-", "able from the  inside", "of the room."]
+    assert paragraph_text(lines) == "Doors shall be operable from the inside of the room."
 
 
 @pytest.mark.parametrize(

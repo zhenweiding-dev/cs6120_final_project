@@ -110,8 +110,8 @@ def test_parse_args_defaults_to_all_formats():
 
 
 def test_parse_args_format_is_repeatable():
-    args = ingest._parse_args(["--format", "short_pdf", "--format", "ada_pdf"])
-    assert args.format == ["short_pdf", "ada_pdf"]
+    args = ingest._parse_args(["--format", "state_code_pdf", "--format", "ada_pdf"])
+    assert args.format == ["state_code_pdf", "ada_pdf"]
 
 
 def test_parse_args_rejects_unknown_format():
@@ -224,8 +224,8 @@ def test_main_with_format_keeps_other_chunk_files(chunks_dir):
 
 def test_main_writes_nothing_when_validation_fails(chunks_dir, monkeypatch, capsys):
     def too_long(row, path):
-        """Yield one chunk over the 512-token limit."""
-        yield make_chunk(tokens=600)
+        """Yield one chunk over the 1024-token limit."""
+        yield make_chunk(tokens=1100)
 
     monkeypatch.setitem(ingest.PARSERS, "fake", too_long)
     old = write_old_chunk_file(chunks_dir)
@@ -235,4 +235,4 @@ def test_main_writes_nothing_when_validation_fails(chunks_dir, monkeypatch, caps
     assert old.exists()  # the last good chunks are not deleted
     assert not (chunks_dir / "G04_building").exists()
     # capsys captures what was printed; .err is the stderr part
-    assert "600 tokens, over 512" in capsys.readouterr().err
+    assert "1100 tokens, over 1024" in capsys.readouterr().err

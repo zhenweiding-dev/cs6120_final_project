@@ -12,7 +12,10 @@ so a parser importing from it would be a circular import.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +31,7 @@ type Parser = Callable[[ManifestRow, Path], Iterator[Chunk]]
 _CUTS = (re.compile(r"(?<=[.!?])\s+|\n\s*"), re.compile(r"\s+"))
 
 
-def split_long(paragraphs: Sequence[str], limit: int = 512) -> list[str]:
+def split_long(paragraphs: Sequence[str], limit: int = 1024) -> list[str]:
     """Group consecutive paragraphs into parts of at most ``limit`` tokens.
 
     Parts break at paragraph or subsection boundaries; tokens are counted with
@@ -89,21 +92,91 @@ def _cut(text: str, boundary: re.Pattern[str]) -> list[str]:
     return pieces
 
 
+def part_pages(parts: Sequence[str], paragraphs: Sequence[tuple[str, int]]) -> list[int]:
+    """Return the page each part of ``split_long`` starts on, from ``(text, page)`` paragraphs."""
+    pages = []
+    index = 0  # parts are in order, so the search goes on from the last match
+    for part in parts:
+        start = part.split("\n")[0][:40]  # split_long joins paragraphs with a line break
+        while index < len(paragraphs) - 1 and start not in paragraphs[index][0]:
+            index += 1
+        pages.append(paragraphs[index][1])
+    return pages
+
+
 # A hyphen at the end of a line after a letter or digit, with any spaces around the break.
 _LINE_END_HYPHEN = r"(?<=\w)-[ \t]*\n[ \t]*"
-_BROKEN_WORD = re.compile(_LINE_END_HYPHEN + r"(?=[a-z])")
+_BROKEN_WORD = re.compile(_LINE_END_HYPHEN + r"(?=([a-z]+))")  # group 1: the word after it
 _KEPT_HYPHEN = re.compile(_LINE_END_HYPHEN + r"(?=[0-9A-Z])")
+_WORD_BEFORE = re.compile(r"\w+$")  # the word right before the hyphen
+_HYPHENATED = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")  # "fire-resistance-rated"
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9]+")
 
 
-def join_broken_lines(text: str) -> str:
+@dataclass(frozen=True)
+class HyphenCounts:
+    """How often each hyphenated pair and each word appear inside the lines of one file.
+
+    ``join_broken_lines`` uses it to tell a compound split at a line end (``fire-`` then
+    ``resistance``) from a word the layout broke (``maxi-`` then ``mum``).
+    """
+
+    pairs: Counter[str]  # "fire-resistance" -> 25
+    words: Counter[str]  # "maximum" -> 812
+
+
+def count_hyphens(text: str) -> HyphenCounts:
+    """Count the hyphenated pairs and the words written inside the lines of a whole file.
+
+    The hyphen at the end of a line is left out, so only hyphens the authors wrote count.
+    """
+    pairs: Counter[str] = Counter()
+    words: Counter[str] = Counter()
+    for line in text.split("\n"):
+        line = line.rstrip().removesuffix("-")  # drop the hyphen of a word broken at the end
+        for word in _HYPHENATED.findall(line):
+            parts = word.lower().split("-")
+            # pairwise() gives each part with the next one: a-b-c gives (a, b) and (b, c)
+            pairs.update(f"{a}-{b}" for a, b in pairwise(parts))
+        words.update(word.lower() for word in _PLAIN_WORD.findall(line.replace("-", " ")))
+    return HyphenCounts(pairs, words)
+
+
+def join_broken_lines(
+    text: str, counts: HyphenCounts | None = None, keep_unknown: bool = False
+) -> str:
     """Join lines broken by PDF extraction.
 
     A line ending in a hyphen followed by a lowercase letter is a broken word: drop the
-    hyphen and join. Followed by a digit (``U-`` then ``0.069``) or a capital letter
-    (``Type I-`` then ``A``), the hyphen is part of the text: join and keep it.
+    hyphen and join. With ``counts`` from ``count_hyphens`` on the whole file, the hyphen
+    stays if the file writes the two halves with a hyphen more often than as one word
+    (``fire-`` then ``resistance``); with ``keep_unknown``, it also stays if the file has
+    neither spelling, for documents that never break words at line ends (the energy code).
+    Followed by a digit (``U-`` then ``0.069``) or a capital letter (``Type I-`` then ``A``),
+    the hyphen is part of the text: join and keep it.
     """
-    text = _BROKEN_WORD.sub("", text)
+
+    def join(match: re.Match[str]) -> str:
+        """Return what replaces one line break after a hyphen: a hyphen or nothing."""
+        if counts is None:
+            return ""
+        # match.string is the whole text; look back at most 100 characters for the word
+        left = _WORD_BEFORE.search(match.string, max(0, match.start() - 100), match.start())
+        if left is None:
+            return ""
+        return "-" if _keeps_hyphen(left[0], match[1], counts, keep_unknown) else ""
+
+    text = _BROKEN_WORD.sub(join, text)  # sub() calls join() once for each match
     return _KEPT_HYPHEN.sub("-", text)
+
+
+def _keeps_hyphen(left: str, right: str, counts: HyphenCounts, keep_unknown: bool) -> bool:
+    """Whether a line break between ``left-`` and ``right`` keeps the hyphen."""
+    hyphenated = counts.pairs[f"{left}-{right}".lower()]  # a Counter gives 0 for a new key
+    joined = counts.words[f"{left}{right}".lower()]
+    if hyphenated or joined:
+        return hyphenated > joined  # the file's own spelling decides
+    return keep_unknown
 
 
 # Whitespace after a number (or a number and a capital letter) and before . , ; : or ).
@@ -116,6 +189,14 @@ def fix_section_spaces(text: str) -> str:
     ``104A .2.7`` becomes ``104A.2.7`` and ``Section 136 ,`` becomes ``Section 136,``.
     """
     return _SECTION_SPACE.sub("", text)
+
+
+def paragraph_text(
+    lines: Sequence[str], counts: HyphenCounts | None = None, keep_unknown: bool = False
+) -> str:
+    """Join the lines of one paragraph into one line, mending words broken at line ends."""
+    text = join_broken_lines("\n".join(lines), counts, keep_unknown)
+    return " ".join(text.split())
 
 
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")

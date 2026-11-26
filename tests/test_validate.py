@@ -27,7 +27,7 @@ GOOD = Chunk(
 def test_good_chunks_pass():
     unnumbered = replace(GOOD, chunk_id="G13.3:M-00:0", section=None, section_title=None)
     labeled = replace(GOOD, chunk_id="G04.3:1.2:0", labels=("not_accepted_by_state",))
-    at_limit = replace(GOOD, chunk_id="G04.3:1.3:0", tokens=512)
+    at_limit = replace(GOOD, chunk_id="G04.3:1.3:0", tokens=1024)
     assert validate([GOOD, unnumbered, labeled, at_limit]) == []
 
 
@@ -38,7 +38,7 @@ def test_good_chunks_pass():
         ({"text": " \n"}, "text is empty"),
         ({"citation": replace(GOOD.citation, url="")}, "citation.url is empty"),
         ({"section_title": None}, "section and section_title must both be set"),
-        ({"tokens": 513}, "513 tokens, over 512"),
+        ({"tokens": 1025}, "1025 tokens, over 1024"),
         ({"labels": ("made_up_label",)}, "unknown label(s): made_up_label"),
     ],
 )
