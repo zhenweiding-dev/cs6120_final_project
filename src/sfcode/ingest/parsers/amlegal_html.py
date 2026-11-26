@@ -11,7 +11,8 @@ Splitting:
 - Subsections such as ``(a)(1)`` are body text, not headings; long sections are split at
   their boundaries.
 - Tables are chunks of their own, split by rows; each chunk repeats the caption and the
-  header rows. A table's notes and the lead-in above it stay with it.
+  header rows, and the rows naming the floor columns (``Controls by Story``, ``1st | 2nd |
+  3rd+``) once they have appeared. A table's notes and the lead-in above it stay with it.
 - In a definitions section, each term is a chunk of its own and ends ``heading_path``.
 - Administrative Bulletins are split at their headings in capitals (``PLAN CHECKING
   PROCEDURE``), which go into ``heading_path``; bulletins without them are split by
@@ -122,8 +123,8 @@ _LEVEL_HEADING = re.compile(
     r"(?P<colon>:?)\s+(?P<title>.+)$"
 )
 _STATE_CODE_NOTE = re.compile(r"^\((?:CRC|CBC)\)\s*(?:APPENDIX|CHAPTER)\s")
-# "101.10 [←] Equivalency. Wherever ..."
-_NUMBERED_PARAGRAPH = re.compile(r"^(?P<number>[0-9A-Z]+(?:\.[0-9A-Z]+)+)\s+(?P<rest>\S.*)$")
+# "101.10 [←] Equivalency. Wherever ...", "106A.1.14.1. Information submittal. Within ..."
+_NUMBERED_PARAGRAPH = re.compile(r"^(?P<number>[0-9A-Z]+(?:\.[0-9A-Z]+)+)\.?\s+(?P<rest>\S.*)$")
 # "101.10 Revise this section as follows:"; some explanations have no number
 _EXPLANATION = re.compile(r"^(?P<number>[0-9A-Z]*\d[0-9A-Z.\-]*)\s+(?P<instruction>.+)$")
 # an explanation in a plain record: "5.106.5.3 Revise this section as follows:"
@@ -146,6 +147,8 @@ _HEADER_COPY = "xsl-table--header"
 _CAPTION = re.compile(r"^(?:TABLE|FIGURE)\s", re.IGNORECASE)
 _TABLE_NOTE = re.compile(r"^(?:\*|Notes?:)", re.IGNORECASE)  # "* Not listed below.", "Notes:"
 _NUMBERED_NOTE = re.compile(r"^\((\d+)\)\s")  # "(1) P if …"
+# a row whose next row names the floor columns: "Residential Uses | Controls by Story"
+_STORY_ROW = re.compile(r"(?:^|\| )Controls by Story$", re.IGNORECASE)
 # "Definitions", "Sign Definitions"; not "Definitions and Standards"
 _DEFINITIONS_TITLE = re.compile(r"\bDefinitions?(?: \(.*\))?$", re.IGNORECASE)
 # "“Affordable Price.” The price …", "(a) “Approval period” shall mean …"
@@ -495,7 +498,7 @@ def _paragraph_section(record: _Record, section_number: str | None) -> _Section 
     if not record.bold.startswith(number) or not record.text.startswith(record.bold):
         return None
 
-    title = record.bold.removeprefix(number).strip()
+    title = record.bold.removeprefix(number).removeprefix(".").strip()
     marker = ""
     if title.startswith(_MARKER_TEXT):
         marker = _MARKER_TEXT + " "
@@ -813,7 +816,10 @@ def _keep_leads(texts: Sequence[str]) -> list[str]:
 
 
 def _table_parts(lead: str, caption: str, header: list[str], rows: list[str]) -> list[str]:
-    """Pack one table's rows into parts that each start with its caption and header rows."""
+    """Pack one table's rows into parts that each start with its caption and header rows.
+
+    Once the rows naming the floor columns have appeared, later parts repeat them too.
+    """
     head = "\n".join(header)
     if caption:
         head = f"{caption}\n{head}"
@@ -823,11 +829,40 @@ def _table_parts(lead: str, caption: str, header: list[str], rows: list[str]) ->
     budget = _LIMIT - count_tokens(first) - 1  # - 1 for the line break after the header
     if not rows or budget < _LIMIT // 2:  # a header-only or very wide table: pack it as text
         return split_long([lead, head, *rows])
-    pieces = split_long(_keep_leads(rows), limit=budget)
+
+    texts: list[str] = []
+    story_tokens = 0
+    for text in _keep_leads(rows):
+        if texts and _STORY_ROW.search(texts[-1].split("\n")[-1]):
+            texts[-1] = f"{texts[-1]}\n{text}"  # the floor rows stay in one part
+        else:
+            texts.append(text)
+    for text in texts:
+        story = _story_rows(text, "")
+        if story:
+            story_tokens = max(story_tokens, count_tokens(story) + 1)
+
+    pieces = split_long(texts, limit=budget - story_tokens)
     parts = [f"{first}\n{pieces[0]}"]
+    story = _story_rows(pieces[0], "")
     for piece in pieces[1:]:
-        parts.append(f"{head}\n{piece}")
+        piece_head = head
+        if story and not piece.startswith(story) and not _TABLE_NOTE.match(piece):
+            piece_head = f"{head}\n{story}"
+        parts.append(f"{piece_head}\n{piece}")
+        story = _story_rows(piece, story)
     return parts
+
+
+def _story_rows(text: str, story: str) -> str:
+    """The floor rows in force after ``text``: ``story`` or a later pair; none in the notes."""
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if _TABLE_NOTE.match(line):
+            story = ""
+        elif _STORY_ROW.search(line) and index + 1 < len(lines):
+            story = f"{line}\n{lines[index + 1]}"  # "… | Controls by Story\n1st | 2nd | 3rd+"
+    return story
 
 
 def _bulletin_sections(records: Sequence[Tag]) -> list[_Section]:

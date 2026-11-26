@@ -126,9 +126,14 @@ def test_building_code_numbered_paragraphs(tmp_path):
             record(9, "rbox Normal-Level", f"<div>{bold('101.11')} {bold('Scope.')} Text.</div>"),
             # a numbered provision without a bold title is body text
             record(10, "rbox Normal-Level", "<div>101.11.1 To do a sample thing.</div>"),
+            # a period after the number
+            record(
+                11, "rbox Normal-Level", f"<div>{bold('101.12.')} {bold('Purpose.')} Text.</div>"
+            ),
         ],
     )
-    assert chunk_ids(chunks) == ["G99.1:101.10:0", "G99.1:101.11:0"]
+    assert chunk_ids(chunks) == ["G99.1:101.10:0", "G99.1:101.11:0", "G99.1:101.12:0"]
+    assert chunks[2].section_title == "Purpose"
     first = chunks[0]
     assert first.section_title == "Equivalency (Revise as follows)"
     assert first.heading_path == ("Chapter 1 Administration", "Section 101 General")
@@ -359,6 +364,25 @@ def test_long_table_repeats_caption_and_header(tmp_path):
     assert texts[3] == "(3) Sample text after the table."
     for row in first_rows + next_rows:
         assert lines.count(row.strip()) == 1  # no row is lost or cut
+
+
+def test_rows_naming_the_floors_repeat_in_later_table_chunks(tmp_path):
+    story = ["Uses | Controls by Story", "1st | 2nd | 3rd+"]
+    uses = []
+    for n in range(150):
+        uses.append(f"Use {n} | § {n} | P | C | NP")
+    chunks = parse_page(
+        tmp_path,
+        [
+            record(1, "rbox Chapter", "<h2>Chapter 1A SAMPLE ADMINISTRATION</h2>"),
+            record(2, "Section toc-destination rbox", "<h5>SECTION 110A – USE TABLES</h5>"),
+            record(3, "rbox Normal-Level", table_html(["Use | § | Controls", *story, *uses], 1)),
+        ],
+    )
+    assert len(chunks) == 2
+    assert chunks[0].text.startswith("Use | § | Controls\n" + "\n".join(story) + "\nUse 0 |")
+    assert chunks[1].text.startswith("Use | § | Controls\n" + "\n".join(story) + "\nUse ")
+    assert chunks[1].tokens <= 1024
 
 
 def test_caption_and_lead_ins_written_above_stay_with_the_table(tmp_path):
