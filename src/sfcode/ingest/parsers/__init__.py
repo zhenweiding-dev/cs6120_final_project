@@ -13,7 +13,7 @@ Rules shared by all formats (format-specific points are in each module):
 - One chunk per lowest-level numbered section. A section over 1024 tokens is split at
   paragraph or subsection boundaries (``(a)``, ``1.``); every part keeps the same
   ``section`` and titles, and the last part of ``chunk_id`` counts up from 0. A single
-  paragraph over 1024 tokens is split again at sentence or line boundaries
+  paragraph over 1024 tokens is split again at line, then sentence boundaries
   (``split_long``). No chunk exceeds 1024 tokens. A repealed or reserved section (its text
   is only ``[Repealed.]`` or ``Reserved``) is still a chunk.
 - Numbered items inside a section (``(a)``, ``1.``, ``A.``, ``i.``; the styles differ per

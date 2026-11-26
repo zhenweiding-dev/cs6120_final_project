@@ -27,8 +27,8 @@ from sfcode.schema import Chunk
 # document order. Defined here, not in parsers/__init__.py, so parsers can import it.
 type Parser = Callable[[ManifestRow, Path], Iterator[Chunk]]
 
-# Where to cut a too-long piece, in order: sentence ends or line breaks, then spaces.
-_CUTS = (re.compile(r"(?<=[.!?])\s+|\n\s*"), re.compile(r"\s+"))
+# Where to cut a too-long piece, in order: line breaks, then sentence ends, then spaces.
+_CUTS = (re.compile(r"\n\s*"), re.compile(r"(?<=[.!?])\s+"), re.compile(r"\s+"))
 
 
 def split_long(paragraphs: Sequence[str], limit: int = 1024) -> list[str]:
@@ -36,7 +36,7 @@ def split_long(paragraphs: Sequence[str], limit: int = 1024) -> list[str]:
 
     Parts break at paragraph or subsection boundaries; tokens are counted with
     ``sfcode.ingest.tokens.count_tokens``. A single paragraph over the limit is split again
-    at sentence or line boundaries, so no part exceeds ``limit``. Returns one string per
+    at line, then sentence boundaries, so no part exceeds ``limit``. Returns one string per
     part, in order.
 
     Paragraphs in a part are joined with a line break; blank ones are dropped.
