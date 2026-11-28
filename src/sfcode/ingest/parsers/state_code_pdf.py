@@ -93,6 +93,8 @@ _SCRIPT_RATIO = 0.8  # chars smaller than this share of their line's size are sc
 _SCRIPT_REACH = 4  # points above and below a line within which a small char may join it
 _SCRIPT_CHARS = 6  # a "line" of at most this many script chars is part of a nearby line
 _SCRIPT_JOIN = 8  # points between the tops of a script line and the line it joins
+_OVERLAY_CHARS = 10  # chars in each of two runs printed over each other in one line
+_OVERLAY_TOP = 0.5  # points: chars of one run have tops this close
 _BIG = 20  # chapter number or appendix letter on a chapter's first page
 _OPENER_BOTTOM = 100  # the chapter number, word and title are above this line
 _LINE_TOLERANCE = 2.5  # chars whose tops differ by less than this are on one line
@@ -122,12 +124,17 @@ _NUMBER = r"(?:\d{1,2}[A-Z]-)?[A-Z]{0,2}\d+[A-Z]{0,2}(?:\.\d+[A-Z]{0,2})*[a-z]?"
 # "SECTION 1224 [OSHPD 1]—HOSPITALS", "SECTION 1225 [OSHPD 2]-SKILLED NURSING …", and with
 # only a space: "SECTION A4.701 GENERAL"
 _SECTION_HEADING = re.compile(
-    rf"^SECTION\s+{_AGENCY}(?P<number>{_NUMBER})\s*{_AGENCY}(?:(?:[—–-]\s*|\s+)(?P<title>.*))?$"
+    rf"^{_AGENCY}SECTION\s+{_AGENCY}(?P<number>{_NUMBER})\s*{_AGENCY}(?:(?:[—–-]\s*|\s+)(?P<title>.*))?$"
 )
 # a SECTION heading printed as a centered bold number alone, its title on the next line:
 # "SECTION 5.508" (matched above, with no dash), "A6.209 [OSHPD 1, 2 & 4]" (no SECTION)
 _BARE_SECTION = re.compile(rf"^{_AGENCY}(?P<number>{_NUMBER})\s*{_AGENCY}$")
 _CENTERED = 150  # points: a heading line starting this far right is centered
+_NOTES_SIZE = (7.75, 8.25)  # ICC "User notes" are 8 pt
+_CONTENTS = re.compile(r"^table of contents$", re.IGNORECASE)
+# "Division I Table of Contents" (Chapter 11A prints its first two in mixed case)
+_CONTENTS_LINE = re.compile(r"^division\s+\S+\s+table of contents$", re.IGNORECASE)
+_RESERVED = re.compile(r"^\(?RESERVED\)?\.?$")
 # "DIVISION 5.1 – PLANNING AND DESIGN", "DIVISION 1: APPLICATION AND ADMINISTRATION",
 # "DIVISION II SCOPE AND ADMINISTRATION": a group of SECTIONs inside a chapter
 # (a number with a digit, or a roman numeral, so a term "DIVISION OF THE STATE …" is none)
@@ -143,7 +150,13 @@ _CLAUSE_HEADING = re.compile(rf"^{_AGENCY}(?P<number>{_NUMBER})\.?\s+(?P<rest>\S
 _SECTION_NUMBER = re.compile(r"^(?:\d{1,2}[A-Z]-\d{3,}|[A-Z]{1,2}\d{3,}|\d{3,}[A-Z]?)$")
 # paragraphs that cite the state law a section rests on; not code text
 _AUTHORITY = ("Authority cited", "Reference—", "References—", "Note: Authority", "NOTE: Authority")
-_DEFINITIONS = ("definitions", "definition")  # section titles whose body is a list of terms
+_DEFINITIONS = ("definitions", "definition")
+# characters drawn from symbol fonts (Unicode private use area) and the box "□": checklist
+# checkboxes, not text
+_GLYPH = re.compile("[\ue000-\uf8ff\u25a1]")
+# a section of the California Code of Regulations quoted in the wildland code's Appendix H:
+# "1270.01 Definitions.", "1299.02 Definitions."
+_CCR = re.compile(r"^\d{4}\.\d{2}$")  # section titles whose body is a list of terms
 
 # words kept lowercase inside a title-cased heading (unless first)
 _SMALL_WORDS = frozenset(
@@ -224,6 +237,8 @@ def _read_page(page: Any) -> _Page:
             continue  # running header
         elif char["x0"] < _LEFT_EDGE or char["x1"] > _RIGHT_EDGE:
             continue  # revision bar
+        elif _GLYPH.match(char["text"]):
+            continue  # Wingdings checkboxes and Symbol-font brackets in checklists
         else:
             body.append(char)
 
@@ -236,10 +251,18 @@ def _read_page(page: Any) -> _Page:
     result.chapter = _chapter_heading(body)
     if result.chapter is not None:
         # drop the opener's own lines and its 8 pt "User notes"
-        body = [c for c in body if c["size"] < 10.5 and not 7.75 <= c["size"] <= 8.25]
+        body = [c for c in body if c["size"] < 10.5]
     body = [c for c in body if not any(_inside(c, box) for box in images)]  # figure text
+    in_notes = False  # inside an ICC "User notes" block, which is dropped
     for chars in _group_lines(body):
         line = _make_line(chars, page.page_number)
+        # "User notes:" and the 8 pt lines right under it are ICC commentary, on a chapter's
+        # first page and in Chapter 1; other 8 pt text (the A6.505.2 checklist) stays
+        if line.text.startswith("User notes"):
+            in_notes = True
+        if in_notes and _NOTES_SIZE[0] <= line.size <= _NOTES_SIZE[1]:
+            continue
+        in_notes = False
         if _MATRIX in line.text:
             result.is_matrix = True
         result.lines.append(line)
@@ -287,7 +310,7 @@ def _group_lines(
         else:
             home.append(char)
     lines.sort(key=lambda line: min(c["top"] for c in line))
-    return [sorted(line, key=lambda c: c["x0"]) for line in lines]
+    return [_without_overlay(sorted(line, key=lambda c: c["x0"])) for line in lines]
 
 
 def _with_script_lines(lines: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
@@ -322,6 +345,49 @@ def _with_script_lines(lines: list[list[dict[str, Any]]]) -> list[list[dict[str,
         else:
             best[1].extend(line)
     return kept
+
+
+def _without_overlay(line: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep one of two copies of a text printed over each other in one line.
+
+    The continued caption of Table 506.2 (pages 231–232 of volume 1) is printed twice, 1.3
+    points apart and shifted sideways; joined as one line their letters interleave ("TABLE
+    T5A0B6.L2E—"). When a line holds two runs of normal-size chars at different heights,
+    each of at least ``_OVERLAY_CHARS`` chars, and the chars of the shorter run lie on top
+    of chars of the longer one, only the longer run is kept.
+    """
+    runs: list[list[dict[str, Any]]] = []  # chars whose tops are within _OVERLAY_TOP
+    for char in sorted(line, key=lambda c: c["top"]):
+        if char["size"] < _SMALL or not char["text"].strip():
+            continue
+        if runs and char["top"] - runs[-1][-1]["top"] <= _OVERLAY_TOP:
+            runs[-1].append(char)
+        else:
+            runs.append([char])
+    big = sorted((r for r in runs if len(r) >= _OVERLAY_CHARS), key=len, reverse=True)
+    if len(big) < 2:
+        return line
+    first, second = big[0], big[1]
+    # on top of each other: most chars of the second run cover a char of the first. Italic
+    # words sit a little higher than regular ones in the same line, but beside them, not on
+    # top: their extents overlap while no char covers another.
+    covered = 0
+    for char in second:
+        for other in first:
+            shared = min(char["x1"], other["x1"]) - max(char["x0"], other["x0"])
+            if shared > 0.3 * (char["x1"] - char["x0"]):
+                covered += 1
+                break
+    if covered < 0.8 * len(second):
+        return line
+    keep = {id(c) for c in first}
+    low, high = min(c["top"] for c in second), max(c["top"] for c in second)
+    # drop the copy's spaces as well as its letters, or they split the kept words apart
+    return [
+        c
+        for c in line
+        if id(c) in keep or c["size"] < _SMALL or not low - 0.01 <= c["top"] <= high + 0.01
+    ]
 
 
 def _nearest_line(
@@ -541,6 +607,8 @@ def _clauses(pages: Iterable[_Page]) -> Iterator[_Clause]:
     pending_section_title = False  # a SECTION title can wrap onto a second line
     division: str | None = None  # "Division 5.1 Planning and Design" in CALGreen chapters
     division_parts = ("", "")  # its number and title: "5.1", "Planning and Design"
+    pending_division_title = False  # a DIVISION title can be on the next line
+    in_contents = False  # inside a division's table of contents, which is dropped
 
     for page in pages:
         if page.chapter is not None:
@@ -553,8 +621,10 @@ def _clauses(pages: Iterable[_Page]) -> Iterator[_Clause]:
                 previous = None
                 continue
 
-            match = _SECTION_HEADING.match(line.text) if line.bold else None
-            if match is None and line.bold and line.x0 > _CENTERED and line.size >= _BODY_SIZE:
+            # SECTION in a smaller size is table text: "SECTION 716" in Table 1010.2.4
+            heading_size = line.bold and line.size >= _BODY_SIZE
+            match = _SECTION_HEADING.match(line.text) if heading_size else None
+            if match is None and heading_size and line.x0 > _CENTERED:
                 match = _BARE_SECTION.match(line.text)
             if match:
                 if clause is not None:
@@ -562,16 +632,29 @@ def _clauses(pages: Iterable[_Page]) -> Iterator[_Clause]:
                 title = match.groupdict().get("title") or ""
                 heading = f"Section {match['number']} {_title_case(title)}".strip()
                 section, clause, previous = (match["number"], heading), None, None
-                pending_section_title = not title or line.text.endswith(",")
+                pending_section_title = True  # the title may go on in the next line
+                in_contents = False  # a table of contents ends at the first SECTION
                 continue
-            if pending_section_title and section and line.bold and line.x0 > 100:
+            if pending_section_title and section and _continues_title(line):
+                # "SECTION 1.10—DEPARTMENT OF HEALTH CARE ACCESS AND" / "INFORMATION/…"
                 heading = f"{section[1]} {_title_case(line.text)}"
                 section = (section[0], heading)
-                pending_section_title = line.text.endswith(",")
                 continue
             pending_section_title = False
+            if pending_division_title and _continues_title(line):
+                # "DIVISION II" / "SCOPE AND ADMINISTRATION"
+                division = f"{division} {_title_case(line.text)}"
+                division_parts = (division_parts[0], _title_case(line.text))
+                continue
+            pending_division_title = False
+            if in_contents:
+                continue  # a division's table of contents, up to the next SECTION: not code
 
             divided = _DIVISION.match(line.text) if line.bold else None
+            if (divided and _CONTENTS.match(divided["title"])) or _CONTENTS_LINE.match(line.text):
+                # "DIVISION III Table of Contents" right after the real heading (Chapter 11A)
+                in_contents, previous = True, None
+                continue
             if divided and _is_division_size(line.size):
                 # "DIVISION 5.1 – PLANNING AND DESIGN": a level between chapter and SECTION
                 if clause is not None:
@@ -588,6 +671,8 @@ def _clauses(pages: Iterable[_Page]) -> Iterator[_Clause]:
                 )
                 division_parts = (own, title or division)
                 section, clause, previous = None, None, None
+                pending_division_title = not title  # "DIVISION II", title on the next line
+                in_contents = False
                 continue
 
             heading = _clause_heading(line, section[0] if section else None)
@@ -659,6 +744,9 @@ def _clause_heading(line: _Line, section: str | None) -> tuple[str, str, str] | 
     """
     if section is None or not line.bold:
         return None
+    quoted = _CLAUSE_HEADING.match(line.bold)
+    if quoted and _CCR.match(quoted["number"]) and line.size >= _BODY_SIZE:
+        section = quoted["number"]  # a state regulation quoted in Appendix H: its own section
     only_number = _BOLD_NUMBER.match(line.bold.strip())
     if only_number:
         number = only_number["number"]
@@ -684,6 +772,21 @@ def _clause_heading(line: _Line, section: str | None) -> tuple[str, str, str] | 
     start = line.text.find(title)
     rest = line.text[start + len(title) :].lstrip(".").strip() if start >= 0 else ""
     return number, title, rest
+
+
+def _continues_title(line: _Line) -> bool:
+    """Whether ``line`` is the second line of a SECTION or DIVISION title.
+
+    It is all bold, in capitals, at body size or larger, and starts with no number or
+    heading word of its own (a numbered section, ``SECTION``, ``DIVISION``).
+    """
+    text = line.text.strip()
+    if not text or line.size < _BODY_SIZE or line.bold.strip() != text or not text.isupper():
+        return False
+    if _RESERVED.match(text):
+        return False  # "(RESERVED)" is the body of a reserved section, which stays a chunk
+    first = text.split()[0]
+    return not (any(ch.isdigit() for ch in first) or first in ("SECTION", "DIVISION"))
 
 
 def _is_division_size(size: float) -> bool:
@@ -845,6 +948,29 @@ def _groups(clause: _Clause, texts: Sequence[_Text]) -> list[tuple[str | None, l
     return groups
 
 
+def _with_parents(path: Sequence[str], parents: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+    """Add the heading-only parents to ``path``; a parent that is the SECTION itself merges.
+
+    When a SECTION's own short body is the heading-only parent (``449`` under ``SECTION 449``),
+    its body is added to the ``Section 449 …`` entry instead of repeating the heading:
+    ``Section 449 Public Libraries [SL and SFM]: Public libraries funded …``.
+    """
+    entries = list(path)
+    for number, heading in parents:
+        prefix = f"Section {number}"
+        same = [
+            i
+            for i, entry in enumerate(entries)
+            if entry == prefix or entry.startswith(prefix + " ")
+        ]
+        _, _, body = heading.partition(": ")
+        if same and body:
+            entries[same[-1]] = f"{entries[same[-1]]}: {body}"
+        elif not same:
+            entries.append(heading)
+    return tuple(entries)
+
+
 def _chunks(row: ManifestRow, clauses: Sequence[_Clause], counts: HyphenCounts) -> Iterator[Chunk]:
     """Turn numbered sections into chunks.
 
@@ -871,7 +997,7 @@ def _chunks(row: ManifestRow, clauses: Sequence[_Clause], counts: HyphenCounts) 
             parents.append((clause.number, f"{heading}: {body}" if body else heading))
             continue
 
-        above = (*clause.heading_path, *(heading for _, heading in parents))
+        above = _with_parents(clause.heading_path, parents)
         pieces: list[tuple[str, int, tuple[str, ...]]] = []  # text, page, heading_path
         for term, group in _groups(clause, texts):
             paragraphs = [t.text for t in group]

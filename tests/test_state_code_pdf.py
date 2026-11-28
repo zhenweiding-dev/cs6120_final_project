@@ -545,6 +545,121 @@ def test_division_heading_goes_into_heading_path_and_chapter_text_is_no_parent()
     assert all(not h.startswith(("5 ", "5.1 ")) for h in chunks[2].heading_path)
 
 
+def test_short_section_body_merges_into_the_section_entry():
+    path = ("Chapter 4 Special", "Section 449 Public Libraries")
+    parents = [
+        ("449", "449 Public Libraries: Libraries funded by the state."),
+        ("449.2", "449.2 Scope"),
+    ]
+    assert s._with_parents(path, parents) == (
+        "Chapter 4 Special",
+        "Section 449 Public Libraries: Libraries funded by the state.",
+        "449.2 Scope",
+    )
+
+
+def test_table_text_is_no_section_heading_and_checkbox_glyphs_are_dropped():
+    pages = [
+        page(
+            70,
+            [
+                line("SECTION 1010—DOORS", bold="SECTION 1010—DOORS", x0=250, top=100),
+                line("1010.1 General. Text.", bold="1010.1 General.", top=114),
+                line("SECTION 716 Fire doors", bold="SECTION 716", size=8.5, top=128),
+            ],
+            chapter="Chapter 10 Means of Egress",
+        )
+    ]
+    [only] = s._clauses(pages)
+    assert only.heading_path[-1] == "Section 1010 Doors"
+    assert s._GLYPH.match("\uf06f") and s._GLYPH.match("\u25a1") and not s._GLYPH.match("A")
+
+
+def test_wrapped_section_title_and_division_contents():
+    pages = [
+        page(
+            30,
+            [
+                line(
+                    "DIVISION III – BUILDING FEATURES",
+                    bold="DIVISION III – BUILDING FEATURES",
+                    x0=200,
+                    top=90,
+                ),
+                line(
+                    "DIVISION III Table of Contents",
+                    bold="DIVISION III Table of Contents",
+                    x0=200,
+                    top=100,
+                ),
+                line("1106A Site characteristics ..... 12", top=110, short=True),
+                line(
+                    "SECTION 1.10—HEALTH ACCESS AND",
+                    bold="SECTION 1.10—HEALTH ACCESS AND",
+                    x0=200,
+                    top=120,
+                ),
+                line("INFORMATION OFFICE", bold="INFORMATION OFFICE", x0=220, top=132),
+                line("1.10.1 Scope. Text.", bold="1.10.1 Scope.", top=146),
+            ],
+            chapter="Chapter 11A Housing Accessibility",
+        )
+    ]
+    [only] = s._clauses(pages)  # the table of contents makes no chunk
+    assert only.heading_path == (
+        "Chapter 11A Housing Accessibility",
+        "Division III Building Features",
+        "Section 1.10 Health Access and Information Office",
+    )
+
+
+def test_state_regulation_quoted_in_an_appendix_is_its_own_section():
+    quoted = line("1270.01 Definitions. The terms.", bold="1270.01 Definitions.")
+    assert s._clause_heading(quoted, "H104") == ("1270.01", "Definitions", "The terms.")
+    in_table = line("1270.01 Definitions", bold="1270.01 Definitions", size=8.5)
+    assert s._clause_heading(in_table, "H104") is None
+
+
+def test_agency_marker_before_section():
+    match = s._SECTION_HEADING.match("[A] SECTION O101—GENERAL")
+    assert (match["number"], match["title"]) == ("O101", "GENERAL")
+
+
+def test_reserved_body_is_no_title_line_and_mixed_case_contents_is_dropped():
+    pages = [
+        page(
+            36,
+            [
+                line("SECTION 4.103", bold="SECTION 4.103", x0=280, top=100),
+                line("(RESERVED)", bold="(RESERVED)", x0=280, top=112, short=True),
+                line("Division I Table of Contents", bold="Division I Table of Contents", top=126),
+                line("Section 1101A Application", top=138, short=True),
+                line("SECTION 4.106—SITE", bold="SECTION 4.106—SITE", x0=260, top=150),
+                line("4.106.1 General. Text.", bold="4.106.1 General.", top=164),
+            ],
+            chapter="Chapter 4 Residential",
+        )
+    ]
+    reserved, general = s._clauses(pages)
+    assert (reserved.number, text_of(reserved.paragraphs[0])) == ("4.103", "(RESERVED)")
+    assert general.number == "4.106.1"
+
+
+def test_two_copies_of_a_line_printed_over_each_other_keep_one():
+    original = chars("TABLE 506.2—AREA FACTOR", x0=72, top=45.5, font=BOLD, width=5.0)
+    copy = chars("TABLE 506.2—AREA FACTOR", x0=74.5, top=46.8, font=BOLD, width=5.0)
+    [grouped] = s._group_lines(original + copy[:-1])  # the copy is one char shorter
+    assert s._line_text(grouped) == "TABLE 506.2—AREA FACTOR"
+    side_by_side = chars("Left column text", x0=36) + chars("Right column txt", x0=300, top=101)
+    [grouped] = s._group_lines(side_by_side)
+    assert s._line_text(grouped) == "Left column text Right column txt"
+    # regular and italic words of one line at slightly different heights, interleaved
+    mixed = chars("aaaaaaaaaa ", x0=36) + chars("bbbbbbbbbb ", x0=91, top=100.8)
+    mixed += chars("cccccccccc ", x0=146) + chars("dddddddddd", x0=201, top=100.8)
+    [grouped] = s._group_lines(mixed)
+    assert s._line_text(grouped) == "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd"
+
+
 # --- the real file ------------------------------------------------------------------------
 
 
