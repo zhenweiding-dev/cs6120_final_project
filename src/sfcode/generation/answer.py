@@ -1,7 +1,9 @@
 """Answer one question from its retrieved chunks, citing the chunks after each sentence.
 
-The code removes the sentences that their sources do not back, and adds the fixed notes
-itself. Each question is answered on its own; earlier questions are not sent.
+The model also sees up to ``EXTRA`` chunks that the retrieved ones point to: a table they
+name, and the rule or exception next to them. The code removes the sentences that their
+sources do not back, and adds the fixed notes itself. Each question is answered on its
+own; earlier questions are not sent.
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from sfcode.retrieval.base import Retriever, index_text
 from sfcode.schema import Chunk
 
 K = 5  # chunks given to the model
+EXTRA = 3  # chunks added after the retrieved ones
+_EXTRA_TOKENS = 2048  # tokens of the added chunks together, at most
 _MAX_TOKENS = 800  # longest answer the model may write
 _TIMEOUT = 90  # seconds to wait for the model; the chat page gives up after 120
 NO_ANSWER = "NO_ANSWER"
@@ -37,6 +41,11 @@ _LIST_MARK = re.compile(r"\s*(?:[-*]|\d+[.)])\s+")  # "- ", "* ", "2. ", "3) "
 # a value or a section number: "30", "1st", "1:12", "3/4", "1011.5.2", "11B-404.2"
 _VALUE = re.compile(r"\d[\dA-Za-z]*(?:[.:/-]\d[\dA-Za-z]*)*")
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")  # the comma in "1,000"
+# "Table 124", "TABLE 4.104.A"; not "the table is"
+_TABLE = re.compile(r"\bTables?\s+([A-Z]{0,3}\d[\w.\-]*)", re.IGNORECASE)
+_CAPTION_LINES = 4  # a table's caption may follow a lead-in paragraph
+_EXCEPTION = re.compile(r"Exceptions?\b", re.IGNORECASE)
+_WORD = re.compile(r"[a-z0-9]+")
 # a section of chapter 11A ("1102A.3") or 11B ("11B-404.2") of the building code
 _ACCESSIBILITY_SECTION = re.compile(r"11B-|11\d\dA(?:\.|$)")
 
@@ -53,6 +62,7 @@ def answer(question: str, retriever: Retriever, chunks: Mapping[str, Chunk]) -> 
     sources = []
     for hit in hits:
         sources.append(chunks[hit.chunk_id])
+    sources.extend(_context(question, sources, chunks))
 
     reply = _complete(_messages(question, sources))
     if NO_ANSWER in reply:
@@ -68,6 +78,89 @@ def answer(question: str, retriever: Retriever, chunks: Mapping[str, Chunk]) -> 
 
 def _refused() -> dict[str, Any]:
     return {"answer": REFUSAL, "citations": [], "refused": True, "notes": []}
+
+
+def _context(question: str, sources: Sequence[Chunk], chunks: Mapping[str, Chunk]) -> list[Chunk]:
+    """The chunks to add after ``sources``, at most ``EXTRA``, in the order of ``sources``."""
+    tables = _tables(sources, chunks)
+    added: list[Chunk] = []
+    tokens = 0
+    for source in sources:
+        for chunk in _linked(source, question, tables, chunks):
+            if len(added) == EXTRA:
+                return added
+            if chunk in sources or chunk in added or tokens + chunk.tokens > _EXTRA_TOKENS:
+                continue
+            added.append(chunk)
+            tokens += chunk.tokens
+    return added
+
+
+def _tables(
+    sources: Sequence[Chunk], chunks: Mapping[str, Chunk]
+) -> dict[tuple[str, str], list[Chunk]]:
+    """The table chunks of the files ``sources`` come from, by ``(source_path, table number)``."""
+    paths = set()
+    for source in sources:
+        paths.add(source.source_path)
+    tables: dict[tuple[str, str], list[Chunk]] = {}
+    for chunk in chunks.values():
+        if chunk.source_path not in paths:
+            continue
+        number = _caption(chunk)
+        if number is not None:
+            tables.setdefault((chunk.source_path, number), []).append(chunk)
+    return tables
+
+
+def _caption(chunk: Chunk) -> str | None:
+    """The number of the table ``chunk`` holds ("TABLE 124 BASIC ..." gives "124"), or None."""
+    for line in chunk.text.split("\n")[:_CAPTION_LINES]:
+        match = _TABLE.match(line)
+        if match and "|" not in line:  # a row, not the caption
+            return _table_number(match[1])
+    return None
+
+
+def _table_number(number: str) -> str:
+    return number.rstrip(".,;:-").upper()  # "1505.1." and "1505.1" are one table
+
+
+def _linked(
+    source: Chunk,
+    question: str,
+    tables: Mapping[tuple[str, str], Sequence[Chunk]],
+    chunks: Mapping[str, Chunk],
+) -> list[Chunk]:
+    """The rule before an exception, the exception after a rule, and the tables ``source`` names."""
+    linked = []
+    section, part = source.chunk_id.rsplit(":", 1)  # "G08.1:120.6(b)" and "2"
+    before = chunks.get(f"{section}:{int(part) - 1}")
+    after = chunks.get(f"{section}:{int(part) + 1}")
+    if before is not None and _EXCEPTION.match(source.text):
+        linked.append(before)
+    if after is not None and _EXCEPTION.match(after.text):
+        linked.append(after)
+    own = _caption(source)  # a table chunk names itself in its caption
+    for match in _TABLE.finditer(source.text):
+        number = _table_number(match[1])
+        parts = tables.get((source.source_path, number))
+        if parts and number != own:
+            linked.append(_closest(parts, question))
+    return linked
+
+
+def _closest(parts: Sequence[Chunk], question: str) -> Chunk:
+    """The part of a table sharing the most words with ``question``; the first on a tie."""
+    words = set(_WORD.findall(question.lower()))
+    best = parts[0]
+    best_count = -1
+    for part in parts:
+        count = len(words & set(_WORD.findall(part.text.lower())))
+        if count > best_count:
+            best = part
+            best_count = count
+    return best
 
 
 def _messages(question: str, sources: Sequence[Chunk]) -> list[dict[str, str]]:
