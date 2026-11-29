@@ -16,9 +16,10 @@ Splitting: one chunk per ``##`` section; the header fields and any text before t
 ``##`` form the first chunk. The heading goes into ``heading_path`` and ``text`` holds the
 body, one line per paragraph or list item. A section over 1024 tokens is split at line
 boundaries, every part keeping the same headings. A heading with nothing under it (a group
-title such as ``GENERAL INFORMATION:``) is a chunk whose text is the heading. On numbered
-sheets every chunk after the first starts its ``heading_path`` with the ``SECTIONS
-INVOLVED`` / ``REFERENCE`` field as one line, so each chunk names the code it explains.
+title such as ``GENERAL INFORMATION:``) is a chunk whose text is the heading. Fields about
+the whole sheet, such as ``SECTIONS INVOLVED`` and ``REFERENCE``, are only in the first
+chunk: they list every document the sheet cites, so copied into each chunk they would make
+every chunk of the sheet match those words.
 
 ``doc_title`` and ``version`` come from the manifest; the ``# <title>`` line is not in any
 chunk. ``section`` and ``section_title`` are ``None``. The middle part of ``chunk_id`` is the
@@ -49,8 +50,6 @@ from sfcode.schema import Chunk, Citation
 
 # "<!-- page 3 printed 2 -->"; "printed -" when the page prints no number
 _PAGE = re.compile(r"^<!-- page (?P<page>\d+) printed (?P<printed>\S+) -->$")
-# the header fields that name the code a numbered sheet explains
-_CODE_FIELD = re.compile(r"^(SECTIONS INVOLVED|REFERENCE):")
 # a sentence or a lead-in ends here: "… the code.", "… as follows:", "… (Section 7057.)"
 _SENTENCE_END = re.compile(r"[.!?:;][\"”’)\]]*$")
 # a list item starts its own line: "• ", "o ", "☐ ", "1. ", "a. ", "iv. ", "a) ", "ii) ", "(1) "
@@ -78,7 +77,7 @@ def parse(row: ManifestRow, path: Path) -> Iterator[Chunk]:
     """Yield the chunks of one information sheet Markdown file in document order."""
     raw = path.read_text(encoding="utf-8").splitlines()
     lines, printed = _read_lines(raw)
-    yield from _chunks(row, _sections(lines), _code_reference(raw), printed)
+    yield from _chunks(row, _sections(lines), printed)
 
 
 def _read_lines(raw: Sequence[str]) -> tuple[list[_Line], dict[int, str | None]]:
@@ -155,32 +154,9 @@ def _sections(lines: Sequence[_Line]) -> list[_Section]:
     return sections
 
 
-def _code_reference(raw: Sequence[str]) -> str | None:
-    """Return the ``SECTIONS INVOLVED`` and ``REFERENCE`` fields as one line, or ``None``.
-
-    A field's list ends at the blank line after it. Only the header part is searched.
-    """
-    found = []
-    for i, line in enumerate(raw):
-        if line.startswith("## "):
-            break  # header fields come before the first section
-        if not _CODE_FIELD.match(line):
-            continue
-        field_lines = [line.strip()]
-        for following in raw[i + 1 :]:
-            if not following.strip() or following.startswith(("#", "<!--")):
-                break
-            field_lines.append(following.strip())
-        found.append(" ".join(field_lines))  # one line, so heading_path stays flat
-    if not found:
-        return None
-    return " ".join(found)
-
-
 def _chunks(
     row: ManifestRow,
     sections: Sequence[_Section],
-    reference: str | None,
     printed: dict[int, str | None],
 ) -> Iterator[Chunk]:
     """Turn the sections into chunks; ``chunk_id`` parts count up through the whole file."""
@@ -196,11 +172,8 @@ def _chunks(
                 continue  # a sheet without header fields and with a # title
             texts = [section.heading]  # a group title: the heading is all there is
             starts = [(section.heading, section.page)]
-        heading_path: tuple[str, ...] = ()
-        if reference and section.heading is not None:
-            heading_path += (reference,)
-        if section.heading is not None:
-            heading_path += (section.heading,)
+        # the header part has no heading; a section's path is its own heading only
+        heading_path = () if section.heading is None else (section.heading,)
         parts = split_long(texts)
         pages = part_pages(parts, starts)
         if section.page is not None:
