@@ -20,6 +20,9 @@ dev = [
     "pytest",
     "ruff",
 ]
+eval = [
+    "anthropic[vertex]>=2.14.0",
+]
 ml = [
     "qdrant-client>=1.20.0",
     "sentence-transformers>=6.3.0",
