@@ -33,7 +33,13 @@ def make_chunk(chunk_id, section, title, text):
 DOORS = make_chunk("G04.1:101.1:0", "101.1", "Doors", "Doors shall be 32 inches wide.")
 RAMPS = make_chunk("G04.1:101.2:0", "101.2", "Ramps", "Ramps shall slope 1:12.")
 RAILS = make_chunk("G04.1:101.3:0", "101.3", "Rails", "Rails shall be 34 inches high.")
-CHUNKS = {DOORS.chunk_id: DOORS, RAMPS.chunk_id: RAMPS, RAILS.chunk_id: RAILS}
+STEPS = make_chunk("G04.1:101.4:0", "101.4", "Steps", "Steps rise 1.3/8inches under § 996.1a.")
+CHUNKS = {
+    DOORS.chunk_id: DOORS,
+    RAMPS.chunk_id: RAMPS,
+    RAILS.chunk_id: RAILS,
+    STEPS.chunk_id: STEPS,
+}
 
 
 class FixedRetriever:
@@ -91,15 +97,20 @@ def test_sentences_without_a_source_or_with_values_not_in_it_are_removed(monkeyp
         "- A 36 inch door is wide enough [1].\n"
         "- Rails are 38 inches high [2].\n"
         "\n"
-        "Rails are 34 inches high [2]."
+        "Rails are 34 inches high [2].\n"
+        "- Steps rise 1.3/8 inches [3].\n"  # glued to its unit in the source
+        "- Section 996.1 sets this [3]."  # the source has 996.1a
     )
     monkeypatch.setattr(answer_module, "_complete", model_replying(reply, []))
-    retriever = FixedRetriever(["G04.1:101.1:0", "G04.1:101.3:0"])
+    retriever = FixedRetriever(["G04.1:101.1:0", "G04.1:101.3:0", "G04.1:101.4:0"])
 
     result = answer("Is a 36 inch door wide enough?", retriever, CHUNKS)
 
-    kept = "- Doors are 32 inches wide [1].\n- A 36 inch door is wide enough [1].\n\n"
-    assert result["answer"] == kept + "Rails are 34 inches high [2]."
+    kept = (
+        "- Doors are 32 inches wide [1].\n- A 36 inch door is wide enough [1].\n\n"
+        "Rails are 34 inches high [2].\n- Steps rise 1.3/8 inches [3]."
+    )
+    assert result["answer"] == kept
 
 
 def test_an_answer_with_no_supported_sentence_is_a_refusal(monkeypatch):

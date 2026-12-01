@@ -1,14 +1,7 @@
 """Answer one question from its retrieved chunks, citing the chunks after each sentence.
 
-The model sees the chunks numbered ``[1]`` to ``[K]`` and cites those numbers. The code then
-checks the reply sentence by sentence: a sentence without a source number is removed, and so
-is one with a number or section number (``30``, ``1:12``, ``1011.5.2``) that neither the
-question nor the sources it cites contain. If nothing is left, the question is refused. The
-cited sources are renumbered ``[1]``, ``[2]`` ... in the order they are first cited.
-
-The fixed notes for the cited chunks (labels, accessibility, the residential code) are added
-by the code, not written by the model. Each question is answered on its own; earlier
-questions are not sent.
+The code removes the sentences that their sources do not back, and adds the fixed notes
+itself. Each question is answered on its own; earlier questions are not sent.
 """
 
 from __future__ import annotations
@@ -36,7 +29,7 @@ If the sources do not answer the question, reply with only: {NO_ANSWER}"""
 
 # "[3]", or "[1, 3]" when the model puts several numbers in one bracket
 _MARKER = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
-# the end of a cited sentence: one or more markers and the punctuation after them, " [1][2]."
+# the markers that end a sentence, and the stop after them: " [1][2]."
 _CITED_END = re.compile(r"(?:\s*\[\d+(?:\s*,\s*\d+)*\])+[.;:!?]?")
 # between two sentences: "... 30 feet. The ..."; "U.S. Department" is not cut
 _SENTENCE_GAP = re.compile(r"(?<=[a-z0-9)][.!?])(?=\s+[A-Z(])")
@@ -117,7 +110,7 @@ def _supported(reply: str, question: str, sources: Sequence[Chunk]) -> str:
 
 
 def _sentences(line: str) -> list[tuple[str, list[int]]]:
-    """Cut one line into sentences, each with the source numbers after it (none: empty list)."""
+    """Cut one line into sentences, each with the source numbers after it (maybe none)."""
     sentences = []
     start = 0
     for match in _CITED_END.finditer(line):
@@ -149,8 +142,8 @@ def _values_found(
     cited.append(_THOUSANDS.sub("", question))  # the answer may repeat it: "for a 100-foot lot"
     claim = _THOUSANDS.sub("", _MARKER.sub("", sentence))
     for value in _VALUE.findall(claim):
-        # "30" is in "30 feet" and "30-inch", not in "300"; "1011.5" is not in "1011.5.2"
-        written = re.compile(rf"(?<![\d.]){re.escape(value)}(?![\dA-Za-z]|[.:/-]\d)")
+        # "30" is in "30 feet", "30-inch", "30inches"; not in "300", "30.5" or section "30a"
+        written = re.compile(rf"(?<![\d.]){re.escape(value)}(?![\dA-Z]|[a-z]\b|[.:/-]\d)")
         found = False
         for text in cited:
             if written.search(text):
