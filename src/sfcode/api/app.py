@@ -4,31 +4,43 @@ Run from the repository root::
 
     uv run --env-file .env uvicorn sfcode.api.app:create_app --factory
 
-``POST /ask`` takes ``{"question": "..."}`` and returns the answer generation's
-``{"answer", "citations", "refused"}`` plus ``sources``: the full chunk of each citation, in
-the same order. Each request is one question on its own; earlier questions are not sent.
-``POST /feedback`` appends a reader's report that an answer is wrong to ``feedback.jsonl``
-next to the chunk folder (``build/feedback.jsonl`` by default), one JSON object per line.
-FastAPI also serves a page for trying the API at ``/docs``.
+``POST /ask`` takes ``{"question": "..."}`` and returns ``answer``, ``citations``,
+``refused`` and ``notes`` from answer generation, plus ``sources``: the full chunk of each
+citation, in the same order. Each request is one question on its own; earlier questions are
+not sent. ``POST /feedback`` appends a reader's report that an answer is wrong to
+``feedback.jsonl`` next to the chunk folder (``build/feedback.jsonl`` by default), one JSON
+object per line. FastAPI also serves a page for trying the API at ``/docs``.
+
+At startup the API picks what it can run: hybrid retrieval when the vector index
+(``build/qdrant``) exists, BM25 otherwise; the model when ``LLM_BASE_URL`` and ``LLM_MODEL``
+are set, a placeholder answer otherwise. Each fallback is logged.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import logging
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from openai import APIConnectionError, APIError, APITimeoutError
 from pydantic import BaseModel, Field
 
-from sfcode.config import load_settings
+from sfcode.config import Settings, load_settings
+from sfcode.generation.answer import answer
 from sfcode.retrieval.base import Retriever
 from sfcode.retrieval.bm25 import BM25Retriever
 from sfcode.schema import Chunk, chunk_to_dict, load_chunks
 
 K = 5  # chunks the placeholder lists
+# uvicorn prints this logger's messages, so the fallbacks show in the API's terminal
+_log = logging.getLogger("uvicorn.error")
+
+# what writes the answer: question, retriever, chunks -> {"answer", "citations", "refused", ...}
+Generate = Callable[[str, Retriever, Mapping[str, Chunk]], dict[str, Any]]
 
 
 class Question(BaseModel):
@@ -38,11 +50,12 @@ class Question(BaseModel):
 
 
 class Answer(BaseModel):
-    """Response body of ``POST /ask``: the generation's three fields plus the cited chunks."""
+    """Response body of ``POST /ask``: the generation's fields plus the cited chunks."""
 
     answer: str  # "[n]" refers to citations[n - 1]
     citations: list[str]  # chunk_id of each cited chunk, in order
     refused: bool  # True when the evidence is not enough; citations is then empty
+    notes: list[str] = []  # fixed notes such as "[2]: Advisory text ..."; empty if none given
     sources: list[dict[str, Any]]  # chunk_to_dict() of each citation, in the same order
 
 
@@ -59,11 +72,7 @@ class Feedback(BaseModel):
 def placeholder_answer(
     question: str, retriever: Retriever, chunks: Mapping[str, Chunk]
 ) -> dict[str, Any]:
-    """Stand in for answer generation until it exists: cite the top chunks, call no model.
-
-    Same arguments and return value as the generation function will have, so swapping it in
-    changes one line in ``create_app``.
-    """
+    """Stand in for answer generation when no model is set: cite the top chunks, no model."""
     hits = retriever.search(question, K)
     if not hits:
         return {"answer": "", "citations": [], "refused": True}
@@ -76,28 +85,62 @@ def placeholder_answer(
     }
 
 
+def default_retriever(chunks: Mapping[str, Chunk], qdrant_path: Path) -> Retriever:
+    """Return hybrid retrieval when the vector index exists, BM25 otherwise."""
+    bm25 = BM25Retriever(chunks.values())
+    if not qdrant_path.is_dir():
+        _log.warning("No vector index at %s, so retrieval uses BM25 only.", qdrant_path)
+        return bm25
+    # imported here: they need the ml group, which CI does not install
+    from sfcode.retrieval.dense import DenseRetriever
+    from sfcode.retrieval.hybrid import HybridRetriever
+
+    return HybridRetriever([bm25, DenseRetriever(qdrant_path)])
+
+
+def default_generate(settings: Settings) -> Generate:
+    """Return answer generation when a model is set, the placeholder otherwise."""
+    if settings.llm_base_url and settings.llm_model:
+        return answer
+    _log.warning("LLM_BASE_URL or LLM_MODEL is not set, so answers are placeholders.")
+    return placeholder_answer
+
+
 def create_app(
-    chunks: Mapping[str, Chunk] | None = None, feedback_file: Path | None = None
+    chunks: Mapping[str, Chunk] | None = None,
+    feedback_file: Path | None = None,
+    generate: Generate | None = None,
 ) -> FastAPI:
     """Build the API over ``chunks``, read from ``CHUNKS_DIR`` when not given.
 
-    The chunks and the index are built once here and shared by every request. Reports go to
-    ``feedback_file``, by default ``feedback.jsonl`` next to ``CHUNKS_DIR``.
+    The chunks, the retriever and the model choice are set up once here and shared by every
+    request. Chunks passed in get BM25, since a vector index belongs to ``CHUNKS_DIR``.
     """
     settings = load_settings()
     if chunks is None:
         chunks = load_chunks(settings.chunks_dir)
+        retriever = default_retriever(chunks, settings.chunks_dir.parent / "qdrant")
+    else:
+        retriever = BM25Retriever(chunks.values())
     if feedback_file is None:
         feedback_file = settings.chunks_dir.parent / "feedback.jsonl"  # ./build/feedback.jsonl
-    retriever = BM25Retriever(chunks.values())
+    if generate is None:
+        generate = default_generate(settings)
     app = FastAPI(title="sfcode")
 
     # the decorator registers ask() as the handler of POST /ask
     @app.post("/ask")
     def ask(request: Question) -> Answer:
-        """Answer one question; ``sources`` holds the cited chunks in citation order."""
-        # swap this line for answer generation: answer(question, retriever, chunks)
-        result = placeholder_answer(request.question, retriever, chunks)
+        """Answer one question; a model that fails gets a 502 or 504 the page can show."""
+        try:
+            result = generate(request.question, retriever, chunks)
+        except APITimeoutError as error:  # a subclass of APIConnectionError, so caught first
+            raise HTTPException(504, "The model took too long to answer. Try again.") from error
+        except APIConnectionError as error:
+            detail = f"Cannot reach the model at {settings.llm_base_url}. Is it running?"
+            raise HTTPException(502, detail) from error
+        except APIError as error:  # the model server answered with an error
+            raise HTTPException(502, f"The model server returned an error: {error}") from error
         sources = [chunk_to_dict(chunks[chunk_id]) for chunk_id in result["citations"]]
         return Answer(**result, sources=sources)  # **: unpack the dict into keyword arguments
 

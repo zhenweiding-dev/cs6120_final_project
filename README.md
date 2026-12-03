@@ -27,6 +27,12 @@ came from, with the document, section, page and a link to the text online.
 | Start the API (needs the chunks) | `uv run --env-file .env uvicorn sfcode.api.app:create_app --factory` |
 | Start the web page (in a second terminal, while the API runs) | `uv run --group ui streamlit run src/sfcode/ui/app.py` |
 
+Without `LLM_BASE_URL` and `LLM_MODEL` in `.env`, the API does not call a model: every reply
+says "No model is connected yet" and lists the top retrieved passages. When a vector index
+exists at `build/qdrant` (next to `CHUNKS_DIR`), the API uses hybrid retrieval and needs the
+`ml` group (`uv run --group ml --env-file .env uvicorn ...`); without one it uses BM25 only.
+The API's terminal says which of these it chose at startup.
+
 ## Layout
 
 ```
@@ -48,11 +54,12 @@ src/sfcode/
   retrieval/
     base.py                Hit, the Retriever interface and the text every method indexes
   api/
-    app.py                 POST /ask: answer, citations, refused and the cited chunks;
+    app.py                 POST /ask: answer, citations, refused, notes and the cited chunks;
                            POST /feedback: appends wrong-answer reports to build/feedback.jsonl
   ui/
-    app.py                 Streamlit chat page; each [n] in a reply opens its source in a popup,
-                           and a flag under each reply sends a wrong-answer report
+    app.py                 Streamlit chat page; each source number (❶) in a reply opens its
+                           source in a popup, fixed notes show under the answer, and a flag
+                           under each reply sends a wrong-answer report
     style.css              styles of the chat page and the popups
 tests/
 ```

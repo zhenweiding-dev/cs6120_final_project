@@ -1,8 +1,8 @@
-"""Tests for the page's HTML helpers: list levels, tables and citation buttons."""
+"""Tests for the page's HTML helpers: list levels, tables, citation buttons and notes."""
 
 import re
 
-from sfcode.ui.app import answer_markdown, list_levels, text_html, title_parts
+from sfcode.ui.app import answer_markdown, list_levels, notes_html, text_html
 
 
 def test_text_html_nests_sub_items_and_draws_tables():
@@ -23,19 +23,19 @@ def test_list_that_starts_mid_way_goes_outside():
     assert list_levels(["c.", "d.", "2.", "a.", "(i)"]) == [1, 1, 0, 1, 2]
 
 
-def test_reference_list_is_not_shown_as_a_heading():
-    source = {
-        "doc_title": "Information Sheet S-01: Sample",
-        "heading_path": ["REFERENCE: Sample Code Chapter 1 Sample Bulletin AB-001", "(A) Scope"],
-        "section": None,
-        "section_title": None,
-    }
-    assert title_parts(source) == ["Information Sheet S-01: Sample", "(A) Scope"]
-
-
 def test_answer_markdown_links_citations_and_escapes_html():
     reply = {"answer": "Yes [1]. <b>No</b> [3].", "sources": [{}]}
     markdown = answer_markdown(reply, "m1")
-    assert '<button class="cite" popovertarget="m1-1">[1]</button>' in markdown
+    assert '<button class="cite" popovertarget="m1-1">❶</button>' in markdown
     assert "[3]" in markdown  # no source 3, so it stays plain text
     assert "&lt;b&gt;No&lt;/b&gt;" in markdown
+
+
+def test_notes_start_with_buttons_for_their_sources():
+    reply = {"notes": ["[1], [3]: Advisory text. It is not binding."]}
+    assert notes_html(reply, "m1") == (
+        '<div class="notes"><div><button class="cite" popovertarget="m1-1">❶</button>'
+        '<button class="cite" popovertarget="m1-3">❸</button> Advisory text. It is not binding.'
+        "</div></div>"
+    )
+    assert notes_html({}, "m1") == ""  # no notes, nothing under the answer

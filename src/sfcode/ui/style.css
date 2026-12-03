@@ -1,6 +1,6 @@
 /* Styles for the chat page and the source popups; app.py adds this file to every page. */
 
-/* colors of the popups and citation links; the dark set follows the system setting,
+/* colors of the popups, links and source numbers; the dark set follows the system setting,
    like Streamlit's own theme */
 :root {
   --pop-bg: #fff;
@@ -41,16 +41,22 @@
   color: var(--send-fg) !important;
 }
 
-/* "[n]" in an answer: a button that looks like a link */
+/* a source number (❶) in an answer or a note: a button in the text color, also inside the
+   grey notes */
 .cite {
   border: none;
   background: none;
-  color: var(--link);
+  color: var(--pop-fg);
   cursor: pointer;
   padding: 0 1px;
   font: inherit;
 }
 .cite:hover { text-decoration: underline; }
+.cite + .cite { margin-left: 0.15em; }  /* +: a button right after another one */
+
+/* fixed notes under an answer, one per line */
+.notes { color: var(--muted); font-size: 0.88em; line-height: 1.45; }
+.notes div { margin: 0 0 0.35em; }
 
 /* the popup of one source */
 .pop {
