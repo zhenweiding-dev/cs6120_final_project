@@ -5,10 +5,11 @@ quote or both), never by ``chunk_id``, so questions stay valid when the chunking
 
 Usage::
 
-    uv run --env-file .env python -m sfcode.eval.retrieval --retriever bm25 --questions FILE
-    uv run --env-file .env python -m sfcode.eval.retrieval --retriever dense --questions FILE
+    uv run --env-file .env python -m sfcode.eval.retrieval --retriever bm25 --questions PATH
+    uv run --env-file .env python -m sfcode.eval.retrieval --retriever dense --questions PATH
 
-``FILE`` is a question JSONL such as ``data/eval/studio_style_questions.jsonl``; the dense
+``PATH`` is a question JSONL such as ``data/eval/studio_style_questions.jsonl``, or a folder
+whose ``.jsonl`` files are read together, such as ``data/eval/model_questions``; the dense
 option needs the Qdrant folder that ``python -m sfcode.retrieval.dense index`` builds.
 """
 
@@ -33,9 +34,17 @@ _PART = re.compile(r"\d+|[A-Za-z]+")  # one run of digits or one run of letters
 
 
 def load_questions(path: Path) -> list[dict[str, Any]]:
-    """Read one question file: one JSON object per line."""
-    with path.open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]  # skip blank lines
+    """Read one question file, or every ``.jsonl`` in a folder, one JSON object per line.
+
+    Folder files are read in name order, so ``--limit`` and seeded samples get the same questions.
+    """
+    # glob("*.jsonl") lists the folder's question files only, so other files like Icon are skipped
+    files = sorted(path.glob("*.jsonl")) if path.is_dir() else [path]
+    questions = []
+    for file in files:
+        with file.open(encoding="utf-8") as f:
+            questions += [json.loads(line) for line in f if line.strip()]  # skip blank lines
+    return questions
 
 
 def is_under(number: str, gold: str) -> bool:
@@ -182,7 +191,7 @@ def _print_summary(summary: dict[str, dict[str, Any]]) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Evaluate one retriever on one question file over the chunks in ``CHUNKS_DIR``."""
+    """Evaluate one retriever on one question file or folder over the chunks in ``CHUNKS_DIR``."""
     parser = argparse.ArgumentParser(prog="python -m sfcode.eval.retrieval")
     parser.add_argument("--retriever", choices=["bm25", "dense"], required=True)
     parser.add_argument("--questions", type=Path, required=True)
@@ -195,7 +204,7 @@ def main(argv: list[str] | None = None) -> None:
     summary, results = evaluate(retriever, load_questions(args.questions), chunks)
     _print_summary(summary)
 
-    # stem is the file name without its extension: "studio_questions.jsonl" -> "studio_questions"
+    # stem drops the extension: "studio_questions.jsonl" -> "studio_questions"; a folder keeps it
     out_file = build_dir / "eval" / f"{args.retriever}_{args.questions.stem}.json"
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text(json.dumps(results, indent=1), encoding="utf-8")
