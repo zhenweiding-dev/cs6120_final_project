@@ -1,5 +1,7 @@
 """Tests for answer generation, with a fake retriever and a fake model."""
 
+from dataclasses import replace
+
 from sfcode.generation import answer as answer_module
 from sfcode.generation.answer import REFUSAL, answer
 from sfcode.retrieval.base import Hit
@@ -31,7 +33,13 @@ def make_chunk(chunk_id, section, title, text):
 DOORS = make_chunk("G04.1:101.1:0", "101.1", "Doors", "Doors shall be 32 inches wide.")
 RAMPS = make_chunk("G04.1:101.2:0", "101.2", "Ramps", "Ramps shall slope 1:12.")
 RAILS = make_chunk("G04.1:101.3:0", "101.3", "Rails", "Rails shall be 34 inches high.")
-CHUNKS = {DOORS.chunk_id: DOORS, RAMPS.chunk_id: RAMPS, RAILS.chunk_id: RAILS}
+STEPS = make_chunk("G04.1:101.4:0", "101.4", "Steps", "Steps rise 1.3/8inches under § 996.1a.")
+CHUNKS = {
+    DOORS.chunk_id: DOORS,
+    RAMPS.chunk_id: RAMPS,
+    RAILS.chunk_id: RAILS,
+    STEPS.chunk_id: STEPS,
+}
 
 
 class FixedRetriever:
@@ -66,9 +74,10 @@ def test_cited_sources_are_renumbered_in_the_order_first_cited(monkeypatch):
     result = answer("How wide are doors?", retriever, CHUNKS)
 
     assert result == {
-        "answer": "Ramps slope 1:12 [1]. Doors are 32 inches [2][3]. Nothing else .",
+        "answer": "Ramps slope 1:12 [1]. Doors are 32 inches [2][3].",
         "citations": ["G04.1:101.2:0", "G04.1:101.1:0", "G04.1:101.3:0"],
         "refused": False,
+        "notes": [],
     }
     # each source starts with its title line, version and chunk_id
     first_line = "[2] Sample Code > Chapter 1 Sample > 101.2 Ramps (2025; G04.1:101.2:0)"
@@ -78,13 +87,57 @@ def test_cited_sources_are_renumbered_in_the_order_first_cited(monkeypatch):
 def test_no_answer_from_the_model_is_a_refusal(monkeypatch):
     monkeypatch.setattr(answer_module, "_complete", model_replying("NO_ANSWER", []))
     result = answer("What does the fire code say?", FixedRetriever(["G04.1:101.1:0"]), CHUNKS)
-    assert result == {"answer": REFUSAL, "citations": [], "refused": True}
+    assert result == {"answer": REFUSAL, "citations": [], "refused": True, "notes": []}
 
 
-def test_an_answer_without_citations_is_a_refusal(monkeypatch):
-    monkeypatch.setattr(answer_module, "_complete", model_replying("Doors are wide.", []))
+def test_sentences_without_a_source_or_with_values_not_in_it_are_removed(monkeypatch):
+    reply = (
+        "Here is what the code says:\n"
+        "- Doors are 32 inches wide [1]. Most designers add 2 inches.\n"
+        "- A 36 inch door is wide enough [1].\n"
+        "- Rails are 38 inches high [2].\n"
+        "\n"
+        "Rails are 34 inches high [2].\n"
+        "- Steps rise 1.3/8 inches [3].\n"  # glued to its unit in the source
+        "- Section 996.1 sets this [3]."  # the source has 996.1a
+    )
+    monkeypatch.setattr(answer_module, "_complete", model_replying(reply, []))
+    retriever = FixedRetriever(["G04.1:101.1:0", "G04.1:101.3:0", "G04.1:101.4:0"])
+
+    result = answer("Is a 36 inch door wide enough?", retriever, CHUNKS)
+
+    kept = (
+        "- Doors are 32 inches wide [1].\n- A 36 inch door is wide enough [1].\n\n"
+        "Rails are 34 inches high [2].\n- Steps rise 1.3/8 inches [3]."
+    )
+    assert result["answer"] == kept
+
+
+def test_an_answer_with_no_supported_sentence_is_a_refusal(monkeypatch):
+    reply = "Doors are 40 inches wide [1]."
+    monkeypatch.setattr(answer_module, "_complete", model_replying(reply, []))
     result = answer("How wide are doors?", FixedRetriever(["G04.1:101.1:0"]), CHUNKS)
     assert result["refused"] is True
+
+
+def test_cited_chunks_with_a_label_or_group_get_their_fixed_note(monkeypatch):
+    advisory = replace(DOORS, chunk_id="G12.1:A1:0", group="G12", labels=("advisory_nonbinding",))
+    amendment = replace(RAMPS, chunk_id="G04.7:101.2:0", labels=("not_accepted_by_state",))
+    residential = replace(RAILS, chunk_id="G05.2:101.3:0", group="G05")
+    chunks = {}
+    for chunk in (advisory, amendment, residential):
+        chunks[chunk.chunk_id] = chunk
+    reply = "Rails are 34 inches [3]. Doors are 32 inches [1]. Ramps slope 1:12 [2]."
+    monkeypatch.setattr(answer_module, "_complete", model_replying(reply, []))
+    retriever = FixedRetriever(["G12.1:A1:0", "G04.7:101.2:0", "G05.2:101.3:0"])
+
+    notes = answer("How wide are doors?", retriever, chunks)["notes"]
+
+    assert len(notes) == 4
+    assert notes[0].startswith("[2]: Advisory text from the U.S. Department of Justice.")
+    assert notes[1].startswith("[3]: A San Francisco amendment that")
+    assert notes[2].startswith("[2]: For accessibility, compare")
+    assert notes[3].startswith("[1]: The California Residential Code.")
 
 
 def test_no_retrieved_chunks_refuses_without_the_model(monkeypatch):
@@ -93,4 +146,4 @@ def test_no_retrieved_chunks_refuses_without_the_model(monkeypatch):
 
     monkeypatch.setattr(answer_module, "_complete", no_model)
     result = answer("How wide are doors?", FixedRetriever([]), CHUNKS)
-    assert result == {"answer": REFUSAL, "citations": [], "refused": True}
+    assert result == {"answer": REFUSAL, "citations": [], "refused": True, "notes": []}
