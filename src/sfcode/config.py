@@ -10,8 +10,6 @@ This is the only module that reads environment variables; everything else receiv
   ``http://<host>:8000/v1``. No default.
 - ``LLM_MODEL``: name of the model served there. No default.
 - ``LLM_API_KEY``: key for that endpoint. Default ``EMPTY``, for a server without a key.
-- ``JUDGE_GCP_PROJECT``: Google Cloud project whose Vertex AI runs the Claude judge of answer
-  evaluation. No default; unset, the judge uses the Claude API with ``ANTHROPIC_API_KEY``.
 
 An empty value counts as unset.
 
@@ -37,7 +35,6 @@ class Settings:
     llm_base_url: str | None = None  # LLM_BASE_URL
     llm_model: str | None = None  # LLM_MODEL
     llm_api_key: str = DEFAULT_LLM_API_KEY  # LLM_API_KEY
-    judge_gcp_project: str | None = None  # JUDGE_GCP_PROJECT
 
 
 def load_settings() -> Settings:
@@ -48,7 +45,6 @@ def load_settings() -> Settings:
         llm_base_url=_env_text("LLM_BASE_URL"),
         llm_model=_env_text("LLM_MODEL"),
         llm_api_key=_env_text("LLM_API_KEY") or DEFAULT_LLM_API_KEY,
-        judge_gcp_project=_env_text("JUDGE_GCP_PROJECT"),
     )
 
 

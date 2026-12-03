@@ -1,8 +1,9 @@
-"""Tests for answer evaluation, with a fake answering system and a fake judge."""
+"""Tests for answer evaluation, with a fake answering system and verdict files written here."""
 
 import csv
+import json
 
-from sfcode.eval.answer import agreement, evaluate, write_sheet
+from sfcode.eval.answer import agreement, evaluate, read_verdicts, write_sheet, write_tasks
 from sfcode.schema import Chunk, Citation
 
 CITATION = Citation(url="https://example.org/sample.pdf#page=1", pdf_page=1, printed_page=None)
@@ -37,7 +38,11 @@ QUESTIONS = [
         "id": "Q1",
         "type": "lookup",
         "question": "How long can a dead end be?",
-        "gold": [{"file_id": "G04.3", "section": "1020.5"}],
+        "gold": [
+            {"file_id": "G04.3", "section": "1020.5"},
+            {"file_id": "G04.3", "section": "134"},
+            {"file_id": "G13.3", "quote": "Storage sheds"},  # in no chunk
+        ],
     },
     {
         "id": "Q2",
@@ -64,6 +69,15 @@ REPLIES = {
     "Q3": {"answer": "", "citations": [], "refused": True},
 }
 
+VERDICTS = [
+    {
+        "sentence": "Section 1020.5 limits dead ends to 20 feet [1].",
+        "sources": [1],
+        "supported": True,
+    },
+    {"sentence": "Section 1020.9 adds more [1].", "sources": [1], "supported": False},
+]
+
 
 def fake_answer(question):
     for entry in QUESTIONS:
@@ -72,22 +86,22 @@ def fake_answer(question):
     raise AssertionError(f"{question!r} must not be answered")
 
 
-def fake_judge(text, sources):
-    assert sources == [DEAD_END]
-    first = "Section 1020.5 limits dead ends to 20 feet [1]."
-    return [
-        {"sentence": first, "sources": [1], "supported": True},
-        {"sentence": "Section 1020.9 adds more [1].", "sources": [1], "supported": False},
-    ]
+def judged_results(folder):
+    """Evaluate QUESTIONS and read back the verdict a sub-agent would write for Q1."""
+    _, results = evaluate(QUESTIONS, CHUNKS, fake_answer)
+    write_tasks(results, CHUNKS, folder)
+    (folder / "Q1.json").write_text(json.dumps({"sentences": VERDICTS}), encoding="utf-8")
+    read_verdicts(results, folder)
+    return results
 
 
-def test_the_four_checks_and_the_judge_score_each_answer():
-    summary, results = evaluate(QUESTIONS, CHUNKS, fake_answer, fake_judge)
+def test_the_four_checks_and_gold_coverage_score_each_answer():
+    summary, results = evaluate(QUESTIONS, CHUNKS, fake_answer)
 
     q1, q2, q3, q4 = results
     assert q1["missing_sections"] == ["1020.9"]
     assert (q1["sections_exist"], q1["cites_gold"], q1["answered"]) == (False, True, True)
-    assert q1["faithfulness"] == 0.5
+    assert q1["gold_coverage"] == 0.5  # 1020.5 of 1020.5 and 134; the shed quote is in no chunk
     assert (q2["answered"], q2["cites_gold"]) == (False, None)  # refused, so nothing to cite
     assert q3["refused_correctly"] is True
     assert q4["status"] == "gold_not_in_chunks"  # not answered: fake_answer would raise
@@ -100,17 +114,32 @@ def test_a_subsection_kept_in_the_text_counts_as_existing():
         text = "Under Sec. 134(c)(1) it is 30 percent [1]."
         return {"answer": text, "citations": ["G04.3:134:0"], "refused": False}
 
-    def no_verdict(text, sources):
-        return None
-
-    _, results = evaluate(QUESTIONS[1:2], CHUNKS, answer_rear_yard, no_verdict)
+    _, results = evaluate(QUESTIONS[1:2], CHUNKS, answer_rear_yard)
 
     assert results[0]["sections_exist"] is True
-    assert results[0]["faithfulness"] is None  # the judge gave no verdict
+
+
+def test_judge_tasks_are_written_and_only_valid_verdicts_are_scored(tmp_path):
+    _, results = evaluate(QUESTIONS, CHUNKS, fake_answer)
+
+    assert write_tasks(results, CHUNKS, tmp_path) == 1  # Q1; the others are refused or skipped
+    task = (tmp_path / "Q1.txt").read_text(encoding="utf-8")
+    assert str((tmp_path / "Q1.json").resolve()) in task
+    assert "[1] Sample Code > 1020.5 Title\nDead ends" in task
+
+    verdict = tmp_path / "Q1.json"
+    verdict.write_text(json.dumps({"sentences": VERDICTS}), encoding="utf-8")
+    assert read_verdicts(results, tmp_path) == []
+    assert results[0]["faithfulness"] == 0.5
+
+    wrong = {"sentences": [{"sentence": "x", "sources": [1], "supported": "yes"}]}  # not a bool
+    verdict.write_text(json.dumps(wrong), encoding="utf-8")
+    assert read_verdicts(results, tmp_path) == ["Q1"]
+    assert results[0]["faithfulness"] is None
 
 
 def test_the_sheet_hides_the_verdicts_and_agreement_compares_them(tmp_path):
-    _, results = evaluate(QUESTIONS, CHUNKS, fake_answer, fake_judge)
+    results = judged_results(tmp_path)
     sheet = tmp_path / "sheet.csv"
 
     assert write_sheet(results, CHUNKS, sheet) == 2
