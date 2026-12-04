@@ -20,7 +20,10 @@ _HEADING_WEIGHT = 3  # the section number and title count this many times
 class BM25Retriever:
     """BM25 over all chunks, with each chunk's section number and title weighted."""
 
-    def __init__(self, chunks: Iterable[Chunk]) -> None:
+    def __init__(self, chunks: Iterable[Chunk], heading_weight: int = _HEADING_WEIGHT) -> None:
+        """``heading_weight``: how many times the section number and title count (1 = once)."""
+        if heading_weight < 1:
+            raise ValueError("heading_weight must be at least 1")
         self._ids: list[str] = []
         self._groups: list[str] = []
         documents = []
@@ -28,7 +31,7 @@ class BM25Retriever:
             tokens = _tokens(index_text(chunk))  # has the section and title once already
             if chunk.section is not None:
                 heading = _tokens(f"{chunk.section} {chunk.section_title}")
-                for _ in range(_HEADING_WEIGHT - 1):
+                for _ in range(heading_weight - 1):
                     tokens.extend(heading)
             documents.append(tokens)
             self._ids.append(chunk.chunk_id)

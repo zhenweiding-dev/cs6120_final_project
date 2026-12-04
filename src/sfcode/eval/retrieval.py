@@ -9,8 +9,10 @@ Usage::
     uv run --env-file .env python -m sfcode.eval.retrieval --retriever dense --questions PATH
 
 ``PATH`` is a question JSONL such as ``data/eval/studio_style_questions.jsonl``, or a folder
-whose ``.jsonl`` files are read together, such as ``data/eval/model_questions``; the dense
-option needs the Qdrant folder that ``python -m sfcode.retrieval.dense index`` builds.
+whose ``.jsonl`` files are read together, such as ``data/eval/model_questions``.
+``--retriever`` is one of ``RETRIEVERS``; every option but ``bm25`` and ``bm25-rerank`` needs
+the Qdrant folder that ``python -m sfcode.retrieval.dense index`` builds. The ablation of all
+of them, with more metrics and latency, is ``python -m sfcode.eval.ablation``.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from sfcode.retrieval.bm25 import BM25Retriever
 from sfcode.schema import Chunk, load_chunks
 
 K = 10  # every metric looks at the top 10 hits
+RETRIEVERS = ("bm25", "dense", "hybrid", "bm25-rerank", "hybrid-rerank")
 METRICS = ("recall@1", "recall@5", "recall@10", "mrr@10", "coverage@10")
 STATUSES = ("scored", "gold_not_in_chunks", "refuse")
 _PART = re.compile(r"\d+|[A-Za-z]+")  # one run of digits or one run of letters
@@ -165,12 +168,28 @@ def _scores(result: dict[str, Any]) -> dict[str, float]:
 
 
 def _make_retriever(name: str, chunks: Mapping[str, Chunk], build_dir: Path) -> Retriever:
-    """Build the chosen retriever; dense is imported here so BM25 runs without it."""
+    """Build one of ``RETRIEVERS`` with the default settings of each class.
+
+    Dense and the reranker are imported here, so BM25 runs without the ml group.
+    """
+    if name not in RETRIEVERS:
+        raise ValueError(f"Unknown retriever {name!r}; choose one of {', '.join(RETRIEVERS)}")
+    from sfcode.retrieval.hybrid import HybridRetriever, RerankRetriever
+
+    bm25 = BM25Retriever(chunks.values())
     if name == "bm25":
-        return BM25Retriever(chunks.values())
+        return bm25
+    if name == "bm25-rerank":
+        return RerankRetriever(bm25, chunks)
     from sfcode.retrieval.dense import DenseRetriever
 
-    return DenseRetriever(build_dir / "qdrant")  # the folder `dense index` writes
+    dense = DenseRetriever(build_dir / "qdrant")  # the folder `dense index` writes
+    if name == "dense":
+        return dense
+    hybrid = HybridRetriever([bm25, dense])
+    if name == "hybrid":
+        return hybrid
+    return RerankRetriever(hybrid, chunks)  # hybrid-rerank
 
 
 def _print_summary(summary: dict[str, dict[str, Any]]) -> None:
@@ -193,7 +212,7 @@ def _print_summary(summary: dict[str, dict[str, Any]]) -> None:
 def main(argv: list[str] | None = None) -> None:
     """Evaluate one retriever on one question file or folder over the chunks in ``CHUNKS_DIR``."""
     parser = argparse.ArgumentParser(prog="python -m sfcode.eval.retrieval")
-    parser.add_argument("--retriever", choices=["bm25", "dense"], required=True)
+    parser.add_argument("--retriever", choices=RETRIEVERS, required=True)
     parser.add_argument("--questions", type=Path, required=True)
     args = parser.parse_args(argv)  # argv=None makes argparse read sys.argv[1:]
 

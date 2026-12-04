@@ -67,3 +67,23 @@ def test_groups_limit_the_hits():
 def test_no_matching_word_gives_no_hits():
     retriever = BM25Retriever(CHUNKS)
     assert retriever.search("elevator", k=5) == []
+
+
+def test_heading_weight_changes_how_much_the_title_counts():
+    # "turnstile" is twice in the text of the first chunk and once in the title of the second
+    chunks = [
+        *CHUNKS,
+        make_chunk("G04.1:801:0", "801", "Escalator", "Turnstile turnstile notes."),
+        make_chunk("G04.1:802:0", "802", "Turnstile", "Escalator notes."),
+    ]
+    once = BM25Retriever(chunks, heading_weight=1)
+    heavy = BM25Retriever(chunks, heading_weight=5)
+    assert hit_ids(once.search("turnstile", 1)) == ["G04.1:801:0"]
+    assert hit_ids(heavy.search("turnstile", 1)) == ["G04.1:802:0"]
+
+
+def test_heading_weight_below_one_is_refused():
+    import pytest
+
+    with pytest.raises(ValueError):
+        BM25Retriever(CHUNKS, heading_weight=0)

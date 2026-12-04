@@ -52,17 +52,20 @@ def rrf(rankings: Sequence[Sequence[Hit]], k: int = RRF_K) -> list[Hit]:
 class HybridRetriever:
     """Reciprocal rank fusion of several retrievers, usually BM25 and dense."""
 
-    def __init__(self, retrievers: Sequence[Retriever], depth: int = CANDIDATES) -> None:
+    def __init__(
+        self, retrievers: Sequence[Retriever], depth: int = CANDIDATES, rrf_k: int = RRF_K
+    ) -> None:
         if not retrievers:
             raise ValueError("HybridRetriever needs at least one retriever")
         self._retrievers = list(retrievers)
         self._depth = depth  # how many hits each retriever contributes
+        self._rrf_k = rrf_k  # the k of rrf(): larger flattens the gaps between ranks
 
     def search(self, query: str, k: int, groups: Sequence[str] | None = None) -> list[Hit]:
         """Return up to ``k`` fused hits; each retriever applies ``groups`` itself."""
         depth = max(self._depth, k)  # never fuse fewer hits than were asked for
         rankings = [retriever.search(query, depth, groups) for retriever in self._retrievers]
-        return rrf(rankings)[:k]
+        return rrf(rankings, self._rrf_k)[:k]
 
 
 class RerankRetriever:
