@@ -4,6 +4,7 @@ Run from the repository root while the API is running::
 
     uv run --group ui streamlit run src/sfcode/ui/app.py
 
+The page asks the API at ``API_URL`` (``http://localhost:8000`` by default).
 Each question is sent alone: one retrieval and one answer, without the earlier questions.
 The answer is shown as Markdown, with each ``[n]`` drawn as a circled number (❶) and any
 fixed notes under it. A source opens in a popup built from plain HTML and the
@@ -19,7 +20,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-API_URL = "http://localhost:8000"  # the API runs on the same machine
+from sfcode.config import load_settings
+
+API_URL = load_settings().api_url  # http://localhost:8000 unless API_URL is set
 TIMEOUT = 120  # seconds; a model answer can take a while
 START_API = "uv run --env-file .env uvicorn sfcode.api.app:create_app --factory"
 STYLE_FILE = Path(__file__).with_name("style.css")  # style.css next to this file

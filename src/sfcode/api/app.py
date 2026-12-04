@@ -12,8 +12,9 @@ not sent. ``POST /feedback`` appends a reader's report that an answer is wrong t
 object per line. FastAPI also serves a page for trying the API at ``/docs``.
 
 At startup the API picks what it can run: hybrid retrieval when the vector index
-(``build/qdrant``) exists, BM25 otherwise; the model when ``LLM_BASE_URL`` and ``LLM_MODEL``
-are set, a placeholder answer otherwise. Each fallback is logged.
+(``build/qdrant``) exists, BM25 otherwise; reranking of the retrieved chunks when a CUDA GPU
+is available, none otherwise; the model when ``LLM_BASE_URL`` and ``LLM_MODEL`` are set, a
+placeholder answer otherwise. Each fallback is logged.
 """
 
 from __future__ import annotations
@@ -86,16 +87,34 @@ def placeholder_answer(
 
 
 def default_retriever(chunks: Mapping[str, Chunk], qdrant_path: Path) -> Retriever:
-    """Return hybrid retrieval when the vector index exists, BM25 otherwise."""
-    bm25 = BM25Retriever(chunks.values())
-    if not qdrant_path.is_dir():
-        _log.warning("No vector index at %s, so retrieval uses BM25 only.", qdrant_path)
-        return bm25
-    # imported here: they need the ml group, which CI does not install
-    from sfcode.retrieval.dense import DenseRetriever
-    from sfcode.retrieval.hybrid import HybridRetriever
+    """Return hybrid retrieval when the vector index exists, BM25 otherwise, reranked on a GPU.
 
-    return HybridRetriever([bm25, DenseRetriever(qdrant_path)])
+    Without a GPU the reranker takes 25-39 seconds a question, too slow for the chat page.
+    """
+    retriever: Retriever = BM25Retriever(chunks.values())
+    if qdrant_path.is_dir():
+        # imported here: the vectors need the ml group, which CI does not install
+        from sfcode.retrieval.dense import DenseRetriever
+        from sfcode.retrieval.hybrid import HybridRetriever
+
+        retriever = HybridRetriever([retriever, DenseRetriever(qdrant_path)])
+    else:
+        _log.warning("No vector index at %s, so retrieval uses BM25 only.", qdrant_path)
+    if not has_gpu():
+        _log.warning("No CUDA GPU, so the retrieved chunks are not reranked.")
+        return retriever
+    from sfcode.retrieval.hybrid import RerankRetriever
+
+    return RerankRetriever(retriever, chunks)
+
+
+def has_gpu() -> bool:
+    """Return True when torch is installed and sees a CUDA GPU."""
+    try:
+        import torch  # ml group, so it is missing in CI and in a plain `uv sync`
+    except ImportError:
+        return False
+    return torch.cuda.is_available()
 
 
 def default_generate(settings: Settings) -> Generate:
