@@ -147,3 +147,53 @@ def test_no_retrieved_chunks_refuses_without_the_model(monkeypatch):
     monkeypatch.setattr(answer_module, "_complete", no_model)
     result = answer("How wide are doors?", FixedRetriever([]), CHUNKS)
     assert result == {"answer": REFUSAL, "citations": [], "refused": True, "notes": []}
+
+
+def sources_seen(question, retrieved, chunks, monkeypatch):
+    """The chunk ids the model is given for ``question``, in the order it sees them."""
+    seen = []
+    monkeypatch.setattr(answer_module, "_complete", model_replying("NO_ANSWER", seen))
+    answer(question, FixedRetriever(retrieved), chunks)
+    ids = []
+    for line in seen[1]["content"].split("\n"):
+        if line.startswith("["):
+            ids.append(line.rsplit("; ", 1)[1].rstrip(")"))  # "[1] ... (2025; G04.1:9:0)"
+    return ids
+
+
+def test_a_named_table_is_given_with_its_part_closest_to_the_question(monkeypatch):
+    rule = make_chunk("G04.1:9:0", "9", "Limits", "Limits are set in Table 9.")
+    rh1 = make_chunk("G04.1:9:1", "9", "Limits", "TABLE 9 LIMITS\nZone | Limit\nRH-1 | 1.8")
+    rh2 = make_chunk("G04.1:9:2", "9", "Limits", "TABLE 9 LIMITS\nZone | Limit\nRH-2 | 2.5")
+    other_file = replace(rh2, chunk_id="G04.2:9:1", source_path="in_use/G04_sample/other.pdf")
+    chunks = {}
+    for chunk in (other_file, rule, rh1, rh2):  # other_file first: it would win a tie
+        chunks[chunk.chunk_id] = chunk
+
+    seen = sources_seen("What is the limit in RH-2?", ["G04.1:9:0"], chunks, monkeypatch)
+
+    assert seen == ["G04.1:9:0", "G04.1:9:2"]
+
+
+def test_an_exception_and_the_rule_before_it_are_given_together(monkeypatch):
+    rule = make_chunk("G04.1:7:0", "7", "Pipes", "Pipes shall be insulated.")
+    exception = make_chunk("G04.1:7:1", "7", "Pipes", "Exception: Factory-installed pipes.")
+    chunks = {rule.chunk_id: rule, exception.chunk_id: exception}
+
+    from_rule = sources_seen("Insulate pipes?", ["G04.1:7:0"], chunks, monkeypatch)
+    from_exception = sources_seen("Insulate pipes?", ["G04.1:7:1"], chunks, monkeypatch)
+
+    assert from_rule == ["G04.1:7:0", "G04.1:7:1"]
+    assert from_exception == ["G04.1:7:1", "G04.1:7:0"]
+
+
+def test_at_most_three_chunks_are_added(monkeypatch):
+    rule = make_chunk("G04.1:8:0", "8", "Limits", "See Table 1, Table 2, Table 3 and Table 4.")
+    chunks = {rule.chunk_id: rule}
+    for n in range(1, 5):
+        table = make_chunk(f"G04.1:T{n}:0", f"T{n}", "Table", f"TABLE {n}\nA | B")
+        chunks[table.chunk_id] = table
+
+    seen = sources_seen("Which limits?", ["G04.1:8:0"], chunks, monkeypatch)
+
+    assert seen == ["G04.1:8:0", "G04.1:T1:0", "G04.1:T2:0", "G04.1:T3:0"]
