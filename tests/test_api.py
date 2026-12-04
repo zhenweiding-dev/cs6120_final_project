@@ -1,13 +1,18 @@
-"""Tests for the API: a few hand-made chunks, and the real chunks when they are built."""
+"""Tests for the API: a few hand-made chunks, and the real chunks when they are built.
+
+Every test passes the placeholder (or a stand-in) as the answer function, so none calls a model.
+"""
 
 import json
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from openai import APITimeoutError
 
-from sfcode.api.app import create_app
+from sfcode.api.app import create_app, placeholder_answer
 from sfcode.config import load_settings
-from sfcode.schema import Chunk, Citation
+from sfcode.schema import Chunk, Citation, load_chunks
 
 
 def make_chunk(chunk_id, text):
@@ -41,34 +46,52 @@ CHUNKS = {
 }
 
 
-def test_reply_has_the_three_fields_and_the_cited_chunks_in_order():
-    data = TestClient(create_app(CHUNKS)).post("/ask", json={"question": "washers"}).json()
+def client(**kwargs):
+    """Return a test client over CHUNKS that answers with the placeholder."""
+    return TestClient(create_app(CHUNKS, generate=placeholder_answer, **kwargs))
+
+
+def test_reply_has_the_fields_and_the_cited_chunks_in_order():
+    data = client().post("/ask", json={"question": "washers"}).json()
     assert data["refused"] is False
+    assert data["notes"] == []  # the placeholder gives no notes
     assert data["citations"] == ["G13.3:S-01:0"]
     assert "[1]" in data["answer"]
     assert [source["chunk_id"] for source in data["sources"]] == data["citations"]
 
 
 def test_question_with_no_matching_word_is_refused():
-    data = TestClient(create_app(CHUNKS)).post("/ask", json={"question": "zzz"}).json()
+    data = client().post("/ask", json={"question": "zzz"}).json()
     # answer text is left out: answer generation explains a refusal in a sentence
     assert (data["refused"], data["citations"], data["sources"]) == (True, [], [])
 
 
 def test_feedback_is_appended_to_the_file(tmp_path):
-    client = TestClient(create_app(CHUNKS, feedback_file=tmp_path / "feedback.jsonl"))
+    api = client(feedback_file=tmp_path / "feedback.jsonl")
     report = {"question": "q", "answer": "a [1]", "citations": ["G13.3:S-01:0"], "refused": False}
-    assert client.post("/feedback", json=report | {"comment": "Wrong sheet."}).status_code == 200
-    assert client.post("/feedback", json=report | {"comment": ""}).status_code == 422
+    assert api.post("/feedback", json=report | {"comment": "Wrong sheet."}).status_code == 200
+    assert api.post("/feedback", json=report | {"comment": ""}).status_code == 422
     lines = (tmp_path / "feedback.jsonl").read_text().splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])["comment"] == "Wrong sheet."
+
+
+def test_model_timeout_gives_504_and_a_message():
+    def slow(question, retriever, chunks):
+        """Fail the way the model client does when the model takes too long."""
+        raise APITimeoutError(request=httpx2.Request("POST", "http://model/v1"))
+
+    response = TestClient(create_app(CHUNKS, generate=slow)).post("/ask", json={"question": "q"})
+    assert response.status_code == 504
+    assert "too long" in response.json()["detail"]
 
 
 def test_real_chunks():
     chunks_dir = load_settings().chunks_dir
     if not chunks_dir.is_dir():
         pytest.skip(f"no chunks at {chunks_dir}")
-    data = TestClient(create_app()).post("/ask", json={"question": "permit"}).json()
+    # chunks passed in get BM25, so the test needs neither the vector index nor a model
+    app = create_app(load_chunks(chunks_dir), generate=placeholder_answer)
+    data = TestClient(app).post("/ask", json={"question": "permit"}).json()
     assert 1 <= len(data["citations"]) <= 5  # a model cites only the chunks it uses
     assert [source["chunk_id"] for source in data["sources"]] == data["citations"]

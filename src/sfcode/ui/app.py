@@ -1,11 +1,12 @@
-"""Web page: a chat where each question gets one reply, and each ``[n]`` opens its source.
+"""Web page: a chat where each question gets one reply, and each source number opens it.
 
 Run from the repository root while the API is running::
 
     uv run --group ui streamlit run src/sfcode/ui/app.py
 
 Each question is sent alone: one retrieval and one answer, without the earlier questions.
-The answer is shown as Markdown. A source opens in a popup built from plain HTML and the
+The answer is shown as Markdown, with each ``[n]`` drawn as a circled number (❶) and any
+fixed notes under it. A source opens in a popup built from plain HTML and the
 browser's ``popover`` attribute, because Streamlit's own dialogs only open from buttons,
 which cannot sit inside text. Under each reply, a flag button opens a dialog for reporting a
 wrong answer. The page runs no JavaScript.
@@ -30,8 +31,6 @@ _MARKER = re.compile(r"(?:•|o|-|\d+\.|[A-Za-z]\.|[ivx]{2,}\.|\([a-z0-9]+\))(?=
 _STARTS = {"•", "o", "-", "1.", "a.", "A.", "i.", "I.", "(1)", "(a)", "(A)", "(i)"}
 _CITE = re.compile(r"\[(\d+)\]")  # "[3]" in the answer
 _BULLETS = ("•", "◦", "▪")  # bullet for each depth of the footer path
-# labels of a heading that is really an information sheet's reference list
-_LIST_LABELS = ("REFERENCE:", "REFERENCES:", "SECTIONS INVOLVED:")
 # who issued a group's documents, where the title says only "Information Sheet G-25: ..."
 _ISSUERS = {"G13": "SF Department of Building Inspection"}
 # what kind of document the rest are, by jurisdiction and doc_type
@@ -44,15 +43,9 @@ _KINDS = {
 
 
 def title_parts(source: dict[str, Any]) -> list[str]:
-    """Return the doc title, each parent heading and the section line of one cited chunk.
-
-    Numbered information sheets carry their whole REFERENCE or SECTIONS INVOLVED list as the
-    first heading; it is not a heading, so it is left out.
-    """
+    """Return the doc title, each parent heading and the section line of one cited chunk."""
     section = f"{source['section']} {source['section_title']}" if source["section"] else None
-    # startswith accepts a tuple: True if the heading starts with any of the labels
-    headings = [h for h in source["heading_path"] if not h.upper().startswith(_LIST_LABELS)]
-    parts = [source["doc_title"], *headings, section]
+    parts = [source["doc_title"], *source["heading_path"], section]
     return [part for part in parts if part]  # skip None and empty parts
 
 
@@ -71,12 +64,18 @@ def doc_names(source: dict[str, Any]) -> tuple[str, str]:
     return kind or f"{source['jurisdiction']} {source['doc_type']}", title
 
 
+def marker(n: int) -> str:
+    """Return source number ``n`` as a filled circled digit (❶ for 1), or ``[n]`` past ❿."""
+    # chr: the character with this code; ❶ to ❿ are U+2776 to U+277F, the only ones Unicode has
+    return chr(0x2775 + n) if 1 <= n <= 10 else f"[{n}]"
+
+
 def source_heading(n: int, source: dict[str, Any]) -> str:
-    """Return ``[n] subject > … > bottom``; the full path is in the popup footer."""
+    """Return ``❶ subject > … > bottom``; the full path is in the popup footer."""
     parts = [doc_names(source)[1], *title_parts(source)[1:]]
     if len(parts) > 2:
         parts = [parts[0], "…", parts[-1]]  # keep the first and last, hide the middle
-    return f"[{n}] " + " > ".join(parts)
+    return f"{marker(n)} " + " > ".join(parts)
 
 
 def version_line(source: dict[str, Any]) -> str:
@@ -228,6 +227,30 @@ def popup_html(pop_id: str, n: int, source: dict[str, Any]) -> str:
     )
 
 
+def cite_button(key: str, n: int) -> str:
+    """Return the ❶ button that opens the popup of source ``n``."""
+    return f'<button class="cite" popovertarget="{key}-{n}">{marker(n)}</button>'
+
+
+def split_note(note: str) -> tuple[list[int], str]:
+    """Split ``"[1], [3]: text"`` into the source numbers and the text after them."""
+    markers, _, text = note.partition(": ")  # partition: split at the first ": " only
+    numbers = [int(n) for n in _CITE.findall(markers)]
+    if not numbers or not text:
+        return [], note  # not in the expected shape: show it whole
+    return numbers, text
+
+
+def notes_html(reply: dict[str, Any], key: str) -> str:
+    """Return the notes under the answer, each led by buttons for the sources it is about."""
+    lines = []
+    for note in reply.get("notes", []):  # an answer without notes gives an empty list
+        numbers, text = split_note(note)
+        buttons = "".join(cite_button(key, n) for n in numbers)
+        lines.append(f"<div>{buttons} {html.escape(text)}</div>")
+    return f'<div class="notes">{"".join(lines)}</div>' if lines else ""
+
+
 def answer_markdown(reply: dict[str, Any], key: str) -> str:
     """Return the answer as Markdown where each ``[n]`` is a button that opens source ``n``."""
     count = len(reply["sources"])
@@ -237,7 +260,7 @@ def answer_markdown(reply: dict[str, Any], key: str) -> str:
         n = int(match.group(1))
         if not 1 <= n <= count:
             return match.group(0)  # group(0): the whole match, "[n]" unchanged
-        return f'<button class="cite" popovertarget="{key}-{n}">[{n}]</button>'
+        return cite_button(key, n)
 
     # escape <, > and & so model text cannot add HTML; Markdown syntax still renders
     return _CITE.sub(cite, html.escape(reply["answer"], quote=False))
@@ -291,9 +314,21 @@ def ask_api(question: str) -> dict[str, Any]:
         response.raise_for_status()
     except httpx.ConnectError:
         return {"error": f"No API at {API_URL}, so there is no answer. Start it: `{START_API}`"}
-    except httpx.HTTPError as error:  # an error status or a timeout
-        return {"error": f"The API failed ({error}). Its terminal shows the details."}
+    except httpx.TimeoutException:
+        return {"error": f"No answer within {TIMEOUT} seconds. Try again."}
+    except httpx.HTTPStatusError as error:  # the API answered with an error status
+        detail = error_detail(error.response)
+        return {"error": detail or f"The API failed ({error}). Its terminal shows the details."}
     return response.json()
+
+
+def error_detail(response: Any) -> str | None:
+    """Return the API's own explanation of an error (FastAPI's ``detail``), if it gave one."""
+    try:
+        detail = response.json().get("detail")
+    except ValueError:  # the body is not JSON
+        return None
+    return detail if isinstance(detail, str) else None
 
 
 def show_reply(reply: dict[str, Any], key: str, question: str) -> None:
@@ -306,7 +341,8 @@ def show_reply(reply: dict[str, Any], key: str, question: str) -> None:
     if reply["refused"]:
         st.warning("The indexed documents do not hold enough evidence to answer this question.")
     else:
-        st.markdown(answer_markdown(reply, key), unsafe_allow_html=True)
+        notes = notes_html(reply, key)
+        st.markdown(answer_markdown(reply, key) + "\n\n" + notes, unsafe_allow_html=True)
         sources = reply["sources"]
         st.html("".join(popup_html(f"{key}-{n}", n, s) for n, s in enumerate(sources, start=1)))
     if st.button(
