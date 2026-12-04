@@ -1,6 +1,6 @@
 """Tests for retrieval evaluation, on a few hand-made chunks and a fake retriever."""
 
-from sfcode.eval.retrieval import evaluate, finest_number, is_under, matches
+from sfcode.eval.retrieval import evaluate, finest_number, is_under, load_questions, matches
 from sfcode.retrieval.base import Hit
 from sfcode.schema import Chunk, Citation
 
@@ -79,3 +79,11 @@ def test_evaluate_scores_ranks_and_sets_statuses():
     assert [r["status"] for r in results] == ["scored", "refuse", "gold_not_in_chunks"]
     assert summary["all"]["recall@1"] == 0.0 and summary["all"]["recall@5"] == 1.0
     assert summary["all"]["mrr@10"] == 0.5 and summary["lookup"]["gold_not_in_chunks"] == 1
+
+
+def test_load_questions_reads_a_file_or_every_jsonl_in_a_folder(tmp_path):
+    (tmp_path / "b.jsonl").write_text('{"id": "b1"}\n\n{"id": "b2"}\n', encoding="utf-8")
+    (tmp_path / "a.jsonl").write_text('{"id": "a1"}\n', encoding="utf-8")
+    (tmp_path / "Icon").write_text("not json", encoding="utf-8")  # like the iCloud folder icon
+    assert [q["id"] for q in load_questions(tmp_path / "b.jsonl")] == ["b1", "b2"]
+    assert [q["id"] for q in load_questions(tmp_path)] == ["a1", "b1", "b2"]  # file name order
