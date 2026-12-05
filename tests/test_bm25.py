@@ -87,3 +87,45 @@ def test_heading_weight_below_one_is_refused():
 
     with pytest.raises(ValueError):
         BM25Retriever(CHUNKS, heading_weight=0)
+
+
+def _reference_search(chunks, query, k, groups=None):
+    """The search before the inverted index: rank_bm25's get_scores over every chunk."""
+    from rank_bm25 import BM25Okapi
+
+    from sfcode.retrieval.base import index_text
+    from sfcode.retrieval.bm25 import _HEADING_WEIGHT, _tokens
+
+    documents = []
+    for chunk in chunks:
+        tokens = _tokens(index_text(chunk))
+        tokens.extend(_tokens(f"{chunk.section} {chunk.section_title}") * (_HEADING_WEIGHT - 1))
+        documents.append(tokens)
+    scores = BM25Okapi(documents).get_scores(_tokens(query))
+    hits = [
+        (chunk.chunk_id, float(score))
+        for chunk, score in zip(chunks, scores, strict=True)
+        if score > 0 and (groups is None or chunk.group in groups)
+    ]
+    hits.sort(key=lambda hit: hit[1], reverse=True)
+    return hits[:k]
+
+
+def test_inverted_index_matches_rank_bm25_exactly():
+    words = "door ramp width clear aisle parking slope landing exit stair rail".split()
+    chunks = [
+        make_chunk(
+            f"G0{n % 3}.1:{n}:0",
+            f"{n}.1",
+            words[n % len(words)].title(),
+            " ".join(words[(n * j) % len(words)] for j in range(1, 4 + n % 7)),
+            group=f"G0{n % 3}",
+        )
+        for n in range(40)
+    ]
+    retriever = BM25Retriever(chunks)
+    queries = ["door width", "clear clear aisle", "stair rail landing exit", "elevator", "ramp"]
+    for query in queries:
+        for groups in (None, ["G01"], ["G00", "G02"]):
+            got = [(hit.chunk_id, hit.score) for hit in retriever.search(query, 15, groups)]
+            assert got == _reference_search(chunks, query, 15, groups)  # same order, same floats
