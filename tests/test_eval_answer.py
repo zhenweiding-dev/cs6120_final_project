@@ -3,6 +3,7 @@
 import csv
 import json
 
+from sfcode.eval import answer as eval_answer
 from sfcode.eval.answer import agreement, evaluate, read_verdicts, write_sheet, write_tasks
 from sfcode.schema import Chunk, Citation
 
@@ -107,6 +108,26 @@ def test_the_four_checks_and_gold_coverage_score_each_answer():
     assert q4["status"] == "gold_not_in_chunks"  # not answered: fake_answer would raise
     assert summary["all"]["answered"] == 0.5
     assert summary["refuse"]["refused_correctly"] == 1.0
+
+
+def test_the_summary_gives_the_median_and_longest_answer_time(monkeypatch):
+    clock = [0.0]
+    took = {QUESTIONS[0]["question"]: 2.0, QUESTIONS[1]["question"]: 4.0}
+    took[QUESTIONS[2]["question"]] = 9.0
+
+    def now():
+        return clock[0]
+
+    def slow_answer(question):
+        clock[0] += took[question]
+        return fake_answer(question)
+
+    monkeypatch.setattr(eval_answer, "perf_counter", now)
+    summary, results = evaluate(QUESTIONS, CHUNKS, slow_answer)
+
+    assert results[0]["seconds"] == 2.0
+    assert (summary["all"]["seconds_median"], summary["all"]["seconds_max"]) == (4.0, 9.0)
+    assert summary["lookup"]["seconds_median"] == 3.0  # Q1 and Q2; Q4 is skipped, not answered
 
 
 def test_a_subsection_kept_in_the_text_counts_as_existing():
