@@ -7,7 +7,7 @@ Usage (on a GPU node; a CPU works too, only slower)::
         data/eval/studio_questions.jsonl
 
 It needs the chunks in ``CHUNKS_DIR`` and the Qdrant folder that
-``python -m sfcode.retrieval.dense index`` builds. ``--quick`` runs only the five methods
+``python -m sfcode.retrieval.dense index`` builds. ``--quick`` runs only the six methods
 (``MAIN``) and skips the settings sweep (``SWEEP``).
 
 How it runs:
@@ -20,7 +20,7 @@ How it runs:
    configuration, so rerank depths 20, 50 and 100 cost one pass.
 3. Score each configuration on each question (``METRICS``), then average per question file
    and per question type. ``hit@k`` is what ``eval.retrieval`` calls ``recall@k``.
-4. Bootstrap 95% intervals and paired comparisons for the five methods (``KEY_METRICS``).
+4. Bootstrap 95% intervals and paired comparisons for the six methods (``KEY_METRICS``).
 5. Latency: the real retriever classes, timed per query on a sample of questions after a
    warm-up, plus the time of each stage. Their top hits are checked against step 2.
 
@@ -90,6 +90,7 @@ MAIN = (
     Config("dense", "dense"),
     Config("hybrid", "hybrid"),
     Config("bm25-rerank", "bm25-rerank"),
+    Config("dense-rerank", "dense-rerank"),
     Config("hybrid-rerank", "hybrid-rerank"),
 )
 SWEEP = (
@@ -97,6 +98,7 @@ SWEEP = (
     *(Config(f"hybrid k={k}", "hybrid", rrf_k=k) for k in (10, 30, 100)),
     *(Config(f"hybrid depth={d}", "hybrid", depth=d) for d in (20, 100)),
     *(Config(f"bm25-rerank depth={r}", "bm25-rerank", rerank_depth=r) for r in (20, 100)),
+    *(Config(f"dense-rerank depth={r}", "dense-rerank", rerank_depth=r) for r in (20, 100)),
     *(Config(f"hybrid-rerank depth={r}", "hybrid-rerank", rerank_depth=r) for r in (20, 100)),
 )
 # pairs of methods compared question by question: (baseline, challenger)
@@ -107,6 +109,8 @@ COMPARISONS = (
     ("bm25", "bm25-rerank"),
     ("hybrid", "hybrid-rerank"),
     ("bm25-rerank", "hybrid-rerank"),
+    ("dense", "dense-rerank"),
+    ("dense-rerank", "hybrid-rerank"),
 )
 
 
@@ -181,6 +185,8 @@ def candidates(config: Config, lists: Mapping[str, list[str]]) -> list[str]:
     bm25 = bm25_list(lists, config.heading_weight)
     if config.method == "bm25-rerank":
         return bm25[:want]
+    if config.method == "dense-rerank":
+        return lists["dense"][:want]
     if config.method == "hybrid-rerank":
         depth = max(config.depth, want)
         return fuse(bm25, lists["dense"], depth, config.rrf_k)[:want]
@@ -551,7 +557,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m sfcode.eval.ablation")
     parser.add_argument("--questions", type=Path, nargs="+", required=True)
     parser.add_argument("--out", type=Path, help="default: build/eval/ablation")
-    parser.add_argument("--quick", action="store_true", help="only the five methods")
+    parser.add_argument("--quick", action="store_true", help="only the six methods")
     parser.add_argument("--reuse-cache", action="store_true", help="start from cache.json")
     parser.add_argument("--latency", type=int, default=100, help="questions timed; 0 skips")
     parser.add_argument("--bootstrap", type=int, default=1000, help="bootstrap rounds")
@@ -649,7 +655,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def _run_latency(scored, size, bm25s, dense, chunks, results) -> dict[str, Any]:
-    """Build the five methods with the real classes and time them on a seeded sample."""
+    """Build the six methods with the real classes and time them on a seeded sample."""
     from sfcode.retrieval import dense as dense_module
     from sfcode.retrieval.hybrid import HybridRetriever, RerankRetriever, rerank_scores
 
@@ -660,6 +666,7 @@ def _run_latency(scored, size, bm25s, dense, chunks, results) -> dict[str, Any]:
         "dense": dense,
         "hybrid": hybrid,
         "bm25-rerank": RerankRetriever(bm25, chunks),
+        "dense-rerank": RerankRetriever(dense, chunks),
         "hybrid-rerank": RerankRetriever(hybrid, chunks),
     }
 
@@ -675,7 +682,7 @@ def _run_latency(scored, size, bm25s, dense, chunks, results) -> dict[str, Any]:
     stages = {
         f"bm25 search k={CANDIDATES}": lambda q: bm25.search(q, CANDIDATES),
         "bge-m3 query encode": lambda q: dense_module.encode([q]),
-        f"dense search k={CANDIDATES} (encode + qdrant)": lambda q: dense.search(q, CANDIDATES),
+        f"dense search k={CANDIDATES} (encode + matmul)": lambda q: dense.search(q, CANDIDATES),
     }
     sample = random.Random(0).sample(list(scored), min(size, len(scored)))
     timing = latency(sample, retrievers, stages, results)
@@ -693,13 +700,17 @@ def _meta(chunks: Mapping[str, Chunk], args: argparse.Namespace) -> dict[str, An
     except (OSError, subprocess.CalledProcessError):
         commit = "unknown"
     device = "cpu"
+    dtype = "float32"
     try:
         import torch
+
+        from sfcode.retrieval.hybrid import rerank_dtype
 
         if torch.cuda.is_available():
             device = torch.cuda.get_device_name(0)
         elif torch.backends.mps.is_available():
             device = "mps"
+        dtype = rerank_dtype()
     except ImportError:
         pass
     return {
@@ -707,6 +718,7 @@ def _meta(chunks: Mapping[str, Chunk], args: argparse.Namespace) -> dict[str, An
         "commit": commit,
         "chunks": len(chunks),
         "device": device,
+        "reranker_dtype": dtype,
         "host": platform.node(),
         "questions": " ".join(str(p) for p in args.questions),
         "bootstrap_rounds": args.bootstrap,

@@ -5,6 +5,7 @@ return, and its metrics must equal those of eval.retrieval where both define the
 """
 
 import math
+from pathlib import Path
 
 import pytest
 
@@ -166,11 +167,13 @@ def test_offline_hybrid_equals_hybrid_retriever(depth, rrf_k):
     assert ablation.ranked(config, LISTS)[:10] == expected
 
 
-@pytest.mark.parametrize("method", ["bm25-rerank", "hybrid-rerank"])
+@pytest.mark.parametrize("method", ["bm25-rerank", "dense-rerank", "hybrid-rerank"])
 @pytest.mark.parametrize("rerank_depth", [20, 50, 100])
 def test_offline_rerank_equals_rerank_retriever(method, rerank_depth):
     config = Config("r", method, rerank_depth=rerank_depth)
     base = Stub(BM25_IDS)
+    if method == "dense-rerank":
+        base = Stub(DENSE_IDS)
     if method == "hybrid-rerank":
         base = HybridRetriever([Stub(BM25_IDS), Stub(DENSE_IDS)])
     real = RerankRetriever(base, CHUNKS, depth=rerank_depth, scorer=stub_scorer)
@@ -190,6 +193,7 @@ def test_score_pairs_scores_each_chunk_once_per_question():
 
     configs = [Config(f"r{d}", "hybrid-rerank", rerank_depth=d) for d in (20, 50, 100)]
     configs.append(Config("b", "bm25-rerank"))
+    configs.append(Config("d", "dense-rerank"))
     question = Prepared("set/q", "set", "q", "lookup", "q", "scored", [frozenset({"c000"})])
     scores = ablation.score_pairs([question], {"set/q": LISTS}, configs, CHUNKS, counting_scorer)
     assert len(calls) == 1  # one reranker call per question, shared by every configuration
@@ -266,6 +270,17 @@ def test_make_retriever_knows_every_option():
     chunks = {**CHUNKS, "a": make_chunk("a", text="escalator")}
     assert _make_retriever("bm25", chunks, None).search("escalator", 1)[0].chunk_id == "a"
     assert isinstance(_make_retriever("bm25-rerank", chunks, None), RerankRetriever)
-    assert set(RETRIEVERS) == {c.method for c in ablation.MAIN}
+    # every ablation method can be run alone; the fusion is measured by eval.fusion instead
+    assert set(RETRIEVERS) == {c.method for c in ablation.MAIN} | {"dense-rerank-fusion"}
     with pytest.raises(ValueError):
         _make_retriever("nope", chunks, None)
+
+
+def test_dense_rerank_fusion_weighs_in_the_dense_rank(monkeypatch):
+    from sfcode.retrieval import dense
+    from sfcode.retrieval.hybrid import DENSE_WEIGHT
+
+    monkeypatch.setattr(dense, "DenseRetriever", lambda path: Stub(DENSE_IDS))  # no Qdrant
+    plain = _make_retriever("dense-rerank", CHUNKS, Path("build"))
+    fused = _make_retriever("dense-rerank-fusion", CHUNKS, Path("build"))
+    assert plain._base_weight == 0 and fused._base_weight == DENSE_WEIGHT
