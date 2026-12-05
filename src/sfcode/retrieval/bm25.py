@@ -1,11 +1,18 @@
-"""Keyword retrieval: BM25 over the text ``index_text`` builds."""
+"""Keyword retrieval: BM25 over the text ``index_text`` builds.
+
+``rank_bm25`` computes the idf of every word, but its ``get_scores`` loops in Python over all
+23,009 chunks for each query word (168 ms per query on the HPC, build/eval/ablation
+2026-12-04). So the search uses an inverted index instead: for each word, the chunks that
+contain it and the BM25 term of each. A query then touches only those chunks, and the scores
+are the same numbers ``get_scores`` returns, computed with the same operations.
+"""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-from operator import attrgetter
 
+import numpy as np
 from rank_bm25 import BM25Okapi
 
 from sfcode.retrieval.base import Hit, index_text
@@ -38,20 +45,46 @@ class BM25Retriever:
             self._groups.append(chunk.group)
         if not documents:
             raise ValueError("No chunks to index")
-        self._bm25 = BM25Okapi(documents)
+        self._postings = _postings(BM25Okapi(documents))
+        self._group_array = np.array(self._groups)
 
     def search(self, query: str, k: int, groups: Sequence[str] | None = None) -> list[Hit]:
         """Return up to ``k`` hits for ``query``, best first; only chunks with a query word."""
-        scores = self._bm25.get_scores(_tokens(query))
-        hits = []
-        for index, score in enumerate(scores):
-            if score <= 0:
-                continue
-            if groups is not None and self._groups[index] not in groups:
-                continue
-            hits.append(Hit(self._ids[index], float(score)))
-        hits.sort(key=attrgetter("score"), reverse=True)
-        return hits[:k]
+        scores = np.zeros(len(self._ids))
+        for token in _tokens(query):  # a repeated query word counts again, as in rank_bm25
+            if token in self._postings:
+                rows, terms = self._postings[token]
+                scores[rows] += terms  # rows holds each chunk once, so += adds every term
+        keep = scores > 0
+        if groups is not None:
+            keep &= np.isin(self._group_array, list(groups))
+        rows = np.flatnonzero(keep)  # chunk order, so the stable sort keeps ties in that order
+        rows = rows[np.argsort(-scores[rows], kind="stable")][:k]
+        return [Hit(self._ids[row], float(scores[row])) for row in rows]
+
+
+def _postings(bm25: BM25Okapi) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Map each word to the rows of the chunks that contain it and its BM25 term in each.
+
+    The term is the expression ``BM25Okapi.get_scores`` adds for a word, written the same
+    way, so the sums match it exactly.
+    """
+    k1, b = bm25.k1, bm25.b
+    doc_len = np.array(bm25.doc_len)
+    norm = k1 * (1 - b + b * doc_len / bm25.avgdl)  # per chunk, as in get_scores
+    rows: dict[str, list[int]] = {}
+    freqs: dict[str, list[int]] = {}
+    for row, frequencies in enumerate(bm25.doc_freqs):
+        for word, freq in frequencies.items():
+            rows.setdefault(word, []).append(row)
+            freqs.setdefault(word, []).append(freq)
+    postings = {}
+    for word, word_rows in rows.items():
+        index = np.array(word_rows)
+        tf = np.array(freqs[word])
+        idf = bm25.idf.get(word) or 0
+        postings[word] = (index, idf * (tf * (k1 + 1) / (tf + norm[index])))
+    return postings
 
 
 def _tokens(text: str) -> list[str]:

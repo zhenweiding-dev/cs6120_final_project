@@ -4,7 +4,7 @@ Two steps, so the slow one can run on another machine:
 
 1. ``embed``: turn every chunk into a vector and save the vectors with their chunk ids in
    one ``.npz`` file. Vectors made elsewhere are used by copying this file.
-2. ``index``: load that file into a local Qdrant collection, which ``DenseRetriever`` searches.
+2. ``index``: load that file into a local Qdrant collection, which ``DenseRetriever`` reads.
 
 Usage::
 
@@ -106,32 +106,55 @@ def build_index(vectors_file: Path, chunks: dict[str, Chunk], qdrant_path: Path)
 
 
 class DenseRetriever:
-    """Nearest-neighbor search over the chunk vectors in a Qdrant collection."""
+    """Nearest-neighbor search over the chunk vectors of a Qdrant collection, in memory.
+
+    Qdrant stores the vectors, but its local mode adds about 114 ms of Python work to every
+    query (build/eval/ablation 2026-12-04). So the retriever reads all vectors once and each
+    search is one matrix product: 23,009 x 1024 float32 is 94 MB, a few milliseconds per query.
+    The scores are the same cosine similarities Qdrant returns, up to float rounding.
+    """
 
     def __init__(self, qdrant_path: Path) -> None:
-        """Open the Qdrant folder that ``build_index`` wrote; it stays open for every search."""
+        """Read every vector, chunk id and group from the folder ``build_index`` wrote."""
+        import numpy as np
         from qdrant_client import QdrantClient
 
-        # only one client can open a local Qdrant folder at a time
-        self._client = QdrantClient(path=str(qdrant_path))
+        # only one client can open a local Qdrant folder at a time; this one closes at once
+        client = QdrantClient(path=str(qdrant_path))
+        vectors, ids, groups = [], [], []
+        offset = None
+        while True:  # scroll returns one page of points and where the next page starts
+            points, offset = client.scroll(
+                COLLECTION, limit=1024, offset=offset, with_vectors=True, with_payload=True
+            )
+            for point in points:
+                vectors.append(point.vector)
+                ids.append(point.payload["chunk_id"])
+                groups.append(point.payload["group"])
+            if offset is None:
+                break
+        client.close()
+        matrix = np.array(vectors, dtype=np.float32)
+        # unit rows, so a dot product is the cosine similarity (Qdrant stores them normalized)
+        self._vectors = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
+        self._ids = ids
+        self._groups = np.array(groups)
 
     def search(self, query: str, k: int, groups: Sequence[str] | None = None) -> list[Hit]:
-        """Return up to ``k`` hits for ``query``, best first; Qdrant applies ``groups``."""
-        from qdrant_client import models
+        """Return up to ``k`` hits for ``query``, best first, from chunks in ``groups``."""
+        import numpy as np
 
-        query_filter = None
+        vector = np.asarray(encode([query])[0], dtype=np.float32)  # encode takes a list
+        scores = self._vectors @ (vector / np.linalg.norm(vector))  # cosine similarities
+        rows = np.arange(len(self._ids))
         if groups is not None:
-            # keep only points whose payload "group" equals any of the given groups
-            match = models.MatchAny(any=list(groups))
-            query_filter = models.Filter(must=[models.FieldCondition(key="group", match=match)])
-        vector = encode([query])[0]  # encode takes a list; [0] is the one query vector
-        response = self._client.query_points(
-            COLLECTION, query=vector.tolist(), query_filter=query_filter, limit=k
-        )
-        hits = []
-        for point in response.points:
-            hits.append(Hit(point.payload["chunk_id"], point.score))  # score is cosine similarity
-        return hits
+            rows = rows[np.isin(self._groups, list(groups))]
+        k = min(k, len(rows))
+        if k <= 0:
+            return []
+        top = rows[np.argpartition(-scores[rows], k - 1)[:k]]  # the k best, in no order
+        top = top[np.argsort(-scores[top], kind="stable")]
+        return [Hit(self._ids[row], float(scores[row])) for row in top]
 
 
 def main(argv: list[str] | None = None) -> None:
