@@ -1,26 +1,21 @@
-"""Answer evaluation: answer each question of a file, check the answers, have Claude judge them.
+"""Answer evaluation: answer the questions, check the answers, have Claude judge them.
 
 Usage::
 
-    uv run --env-file .env python -m sfcode.eval.answer run --questions FILE
+    uv run --env-file .env python -m sfcode.eval.answer run --questions FILE [--limit 10]
     uv run --env-file .env python -m sfcode.eval.answer verdicts --results FILE
     uv run --env-file .env python -m sfcode.eval.answer sheet --results FILE
     uv run --env-file .env python -m sfcode.eval.answer agreement --results FILE --sheet FILE
 
-``run`` answers and checks the questions (``--limit 10``: the first 10 only), then writes one
-task file per answer and prints a prompt to paste into Claude Code, whose sub-agents write
-the verdicts. ``verdicts`` reads them back.
-
-The checks of one answer, ``None`` where a check does not apply:
+Checks, ``None`` where one does not apply:
 
 - ``sections_exist``: every section number the answer writes is in the chunks.
-- ``cites_gold``: an answered question cites a chunk of its gold section or quote.
+- ``cites_gold``: an answered question cites its gold.
 - ``refused_correctly``: a ``refuse`` question is refused.
 - ``answered``: a question whose gold is in the chunks is not refused.
 
-Two scores: ``gold_coverage``, the share of gold entries the answer cites, and
-``faithfulness``, the share of sentences the judge finds in their cited sources. The summary
-also gives the median and longest time an answer took.
+Scores: ``gold_coverage``, the share of gold entries cited; ``faithfulness``, the share of
+sentences the judge finds in their cited sources.
 """
 
 from __future__ import annotations
@@ -37,8 +32,17 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
+from openai import APIConnectionError, APITimeoutError
+
 from sfcode.config import load_settings
-from sfcode.eval.retrieval import _make_retriever, finest_number, is_under, load_questions, matches
+from sfcode.eval.retrieval import (
+    RETRIEVERS,
+    _make_retriever,
+    finest_number,
+    is_under,
+    load_questions,
+    matches,
+)
 from sfcode.generation.answer import answer
 from sfcode.retrieval.base import index_text
 from sfcode.schema import Chunk, load_chunks
@@ -93,7 +97,8 @@ def evaluate(
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Answer and check every question; return the summary and one result each.
 
-    As in retrieval evaluation, a question whose gold is in none of the chunks is skipped.
+    A question whose gold is in none of the chunks is skipped; one whose model call times out
+    or cannot connect is marked as an error. Neither is checked.
     """
     numbers = _section_numbers(chunks)
     results = []
@@ -121,7 +126,16 @@ def evaluate(
             result["status"] = "refuse"
 
         start = perf_counter()
-        reply = answer_question(question["question"])
+        try:
+            reply = answer_question(question["question"])
+        except APITimeoutError:  # a subclass of APIConnectionError, so caught first
+            result["error"] = "timeout"
+        except APIConnectionError:
+            result["error"] = "connection"
+        if "error" in result:
+            result["status"] = "error"
+            results.append(result)
+            continue
         result.update(reply)
         result["seconds"] = round(perf_counter() - start, 2)
         if result["status"] == "refuse":
@@ -183,7 +197,7 @@ def _has_section(number: str, numbers: Sequence[str]) -> bool:
 
 
 def summarize(results: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Per type and overall: the question count, the mean of each check and score, and times."""
+    """Per type and overall: the question and error counts, each mean, and the times."""
     names = ["all"]
     for result in results:
         if result["type"] not in names:
@@ -194,7 +208,10 @@ def summarize(results: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         for result in results:
             if name in ("all", result["type"]):
                 group.append(result)
-        row: dict[str, Any] = {"questions": len(group)}
+        row: dict[str, Any] = {"questions": len(group), "errors": 0}
+        for result in group:
+            if result["status"] == "error":
+                row["errors"] += 1
         for key in (*CHECKS, *SCORES):
             values = []
             for result in group:
@@ -205,7 +222,7 @@ def summarize(results: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 row[key] = sum(values) / len(values)
         times = []
         for result in group:
-            if result.get("seconds") is not None:  # skipped questions, and older results files
+            if result.get("seconds") is not None:  # none if skipped, failed or from older runs
                 times.append(result["seconds"])
         row["seconds_median"] = None
         row["seconds_max"] = None
@@ -337,8 +354,8 @@ def agreement(results: Sequence[dict[str, Any]], sheet: Path) -> tuple[int, int]
 
 
 def _print_summary(summary: dict[str, dict[str, Any]]) -> None:
-    """Print one row per type: the question count, then the means and times with 3 decimals."""
-    columns = ("questions", *CHECKS, *SCORES, *TIMES)
+    """Print one row per type: the counts, then the means and times with 3 decimals."""
+    columns = ("questions", "errors", *CHECKS, *SCORES, *TIMES)
     header = f"{'type':<16}"
     for column in columns:
         header += f"{column:>{len(column) + 2}}"
@@ -349,7 +366,7 @@ def _print_summary(summary: dict[str, dict[str, Any]]) -> None:
             value = row[column]
             if value is None:
                 value = "-"
-            elif column != "questions":
+            elif column not in ("questions", "errors"):
                 value = f"{value:.3f}"
             line += f"{value:>{len(column) + 2}}"
         print(line)
@@ -365,7 +382,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m sfcode.eval.answer")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
-    run.add_argument("--retriever", choices=["bm25", "dense"], default="bm25")
+    run.add_argument("--retriever", choices=RETRIEVERS, default="bm25")
     run.add_argument("--questions", type=Path, required=True)
     run.add_argument("--limit", type=int)
     judged = commands.add_parser("verdicts")
@@ -384,9 +401,14 @@ def main(argv: list[str] | None = None) -> None:
         questions = load_questions(args.questions)[: args.limit]  # [:None] keeps them all
         retriever = _make_retriever(args.retriever, chunks, build_dir)
         answer_question = partial(answer, retriever=retriever, chunks=chunks)
+        if questions:
+            retriever.search(questions[0]["question"], 1)  # loads the models before the timing
         summary, results = evaluate(questions, chunks, answer_question)
         _print_summary(summary)
-        out_file = build_dir / "eval" / f"answers_{args.retriever}_{args.questions.stem}.json"
+        name = f"answers_{args.retriever}"
+        if settings.llm_model:
+            name += "_" + settings.llm_model.split("/")[-1]  # google/gemma-4 -> gemma-4
+        out_file = build_dir / "eval" / f"{name}_{args.questions.stem}.json"
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(json.dumps(results, indent=1), encoding="utf-8")
         folder = _judge_folder(out_file)

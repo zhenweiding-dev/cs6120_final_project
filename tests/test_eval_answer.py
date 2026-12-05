@@ -3,6 +3,9 @@
 import csv
 import json
 
+import httpx2
+from openai import APITimeoutError
+
 from sfcode.eval import answer as eval_answer
 from sfcode.eval.answer import agreement, evaluate, read_verdicts, write_sheet, write_tasks
 from sfcode.schema import Chunk, Citation
@@ -128,6 +131,46 @@ def test_the_summary_gives_the_median_and_longest_answer_time(monkeypatch):
     assert results[0]["seconds"] == 2.0
     assert (summary["all"]["seconds_median"], summary["all"]["seconds_max"]) == (4.0, 9.0)
     assert summary["lookup"]["seconds_median"] == 3.0  # Q1 and Q2; Q4 is skipped, not answered
+
+
+def test_a_timed_out_question_is_counted_as_an_error_and_the_rest_are_scored():
+    def slow_model_on_q2(question):
+        if question == QUESTIONS[1]["question"]:
+            raise APITimeoutError(request=httpx2.Request("POST", "http://model/v1"))
+        return fake_answer(question)
+
+    summary, results = evaluate(QUESTIONS, CHUNKS, slow_model_on_q2)
+
+    assert (results[1]["status"], results[1]["error"]) == ("error", "timeout")
+    assert results[1]["answered"] is None  # left out of the checks
+    assert results[2]["refused_correctly"] is True  # Q3 still runs after it
+    assert summary["all"]["errors"] == 1
+    assert summary["all"]["answered"] == 1.0  # Q1 only
+
+
+def test_run_names_the_results_file_after_the_model(tmp_path, monkeypatch):
+    questions = tmp_path / "sample.jsonl"
+    lines = []
+    for question in QUESTIONS:
+        lines.append(json.dumps(question))
+    questions.write_text("\n".join(lines), encoding="utf-8")
+
+    def load_test_chunks(path):
+        return CHUNKS
+
+    def answer_with(question, retriever, chunks):
+        return fake_answer(question)
+
+    monkeypatch.setenv("CHUNKS_DIR", str(tmp_path / "chunks"))  # results go to tmp_path / "eval"
+    monkeypatch.setenv("LLM_MODEL", "google/gemma-4-12B-it")
+    monkeypatch.setattr(eval_answer, "load_chunks", load_test_chunks)
+    monkeypatch.setattr(eval_answer, "answer", answer_with)
+
+    eval_answer.main(["run", "--questions", str(questions)])
+
+    results = tmp_path / "eval" / "answers_bm25_gemma-4-12B-it_sample.json"
+    assert len(json.loads(results.read_text(encoding="utf-8"))) == 4
+    assert (tmp_path / "eval" / "judge_bm25_gemma-4-12B-it_sample" / "Q1.txt").exists()
 
 
 def test_a_subsection_kept_in_the_text_counts_as_existing():
