@@ -2,7 +2,7 @@
 
 Run from the repository root::
 
-    uv run --env-file .env uvicorn sfcode.api.app:create_app --factory
+    uv run --group ml --env-file .env uvicorn sfcode.api.app:create_app --factory
 
 ``POST /ask`` takes ``{"question": "..."}`` and returns ``answer``, ``citations``,
 ``refused`` and ``notes`` from answer generation, plus ``sources``: the full chunk of each
@@ -11,10 +11,11 @@ not sent. ``POST /feedback`` appends a reader's report that an answer is wrong t
 ``feedback.jsonl`` next to the chunk folder (``build/feedback.jsonl`` by default), one JSON
 object per line. FastAPI also serves a page for trying the API at ``/docs``.
 
-At startup the API picks what it can run: hybrid retrieval when the vector index
-(``build/qdrant``) exists, BM25 otherwise; reranking of the retrieved chunks when a CUDA GPU
-is available, none otherwise; the model when ``LLM_BASE_URL`` and ``LLM_MODEL`` are set, a
-placeholder answer otherwise. Each fallback is logged.
+At startup the API picks what it can run. Retrieval is dense, reranked with the dense rank
+added (``dense-rerank-fusion`` in ``sfcode.eval.retrieval``) when a CUDA GPU is available,
+and dense alone otherwise; both read the vector index (``build/qdrant``), so the API does not
+start without it. Answers come from the model when ``LLM_BASE_URL`` and ``LLM_MODEL`` are
+set, a placeholder otherwise. Both choices are logged.
 """
 
 from __future__ import annotations
@@ -34,10 +35,11 @@ from sfcode.config import Settings, load_settings
 from sfcode.generation.answer import answer
 from sfcode.retrieval.base import Retriever
 from sfcode.retrieval.bm25 import BM25Retriever
+from sfcode.retrieval.hybrid import DENSE_WEIGHT, RerankRetriever
 from sfcode.schema import Chunk, chunk_to_dict, load_chunks
 
 K = 5  # chunks the placeholder lists
-# uvicorn prints this logger's messages, so the fallbacks show in the API's terminal
+# uvicorn prints this logger's messages, so the choices show in the API's terminal
 _log = logging.getLogger("uvicorn.error")
 
 # what writes the answer: question, retriever, chunks -> {"answer", "citations", "refused", ...}
@@ -87,25 +89,34 @@ def placeholder_answer(
 
 
 def default_retriever(chunks: Mapping[str, Chunk], qdrant_path: Path) -> Retriever:
-    """Return hybrid retrieval when the vector index exists, BM25 otherwise, reranked on a GPU.
+    """Return dense-rerank-fusion on a GPU, dense alone otherwise.
 
     Without a GPU the reranker takes 25-39 seconds a question, too slow for the chat page.
     """
-    retriever: Retriever = BM25Retriever(chunks.values())
-    if qdrant_path.is_dir():
-        # imported here: the vectors need the ml group, which CI does not install
-        from sfcode.retrieval.dense import DenseRetriever
-        from sfcode.retrieval.hybrid import HybridRetriever
+    if not qdrant_path.is_dir():
+        # a log message and exit code 1, not a traceback: the cause is known, the fix is below
+        _log.error(
+            "No vector index at %s, so the API cannot start. Either extract the data package "
+            "at the repository root:\n"
+            "    tar -xzf sfcode-data-2026-12-04.tar.gz\n"
+            "or build the index from the chunks (embed takes about 71 minutes; skip it if "
+            "%s exists):\n"
+            "    uv run --group ml --env-file .env python -m sfcode.retrieval.dense embed\n"
+            "    uv run --group ml --env-file .env python -m sfcode.retrieval.dense index",
+            qdrant_path,
+            qdrant_path.parent / "vectors" / "bge-m3.npz",  # the file `dense embed` writes
+        )
+        raise SystemExit(1)
+    # imported here: the vectors need the ml group, which CI does not install
+    from sfcode.retrieval.dense import DenseRetriever
 
-        retriever = HybridRetriever([retriever, DenseRetriever(qdrant_path)])
-    else:
-        _log.warning("No vector index at %s, so retrieval uses BM25 only.", qdrant_path)
+    dense = DenseRetriever(qdrant_path)
     if not has_gpu():
-        _log.warning("No CUDA GPU, so the retrieved chunks are not reranked.")
-        return retriever
-    from sfcode.retrieval.hybrid import RerankRetriever
-
-    return RerankRetriever(retriever, chunks)
+        _log.warning("No CUDA GPU, so retrieval is dense only, without reranking.")
+        return dense
+    _log.info("Retrieval: dense, reranked on the GPU, plus the dense rank (dense-rerank-fusion).")
+    # built the same way as `python -m sfcode.eval.retrieval --retriever dense-rerank-fusion`
+    return RerankRetriever(dense, chunks, base_weight=DENSE_WEIGHT)
 
 
 def has_gpu() -> bool:
