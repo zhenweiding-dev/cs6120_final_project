@@ -1,0 +1,8 @@
+# Send only what the image needs; data, chunks and .env stay out of it.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!README.md
+!src/
+**/__pycache__
