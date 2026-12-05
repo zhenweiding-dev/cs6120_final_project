@@ -132,3 +132,10 @@ def test_real_reranker_puts_the_matching_chunk_first():
     except OSError:
         pytest.skip("bge reranker could not be downloaded")
     assert scores[1] > scores[0]
+
+
+def test_hybrid_passes_its_rrf_k_to_the_fusion():
+    first, second = Stub(["a", "b"]), Stub(["b", "c"])
+    hits = HybridRetriever([first, second], rrf_k=10).search("q", 3)
+    assert hits[0].chunk_id == "b"
+    assert hits[0].score == pytest.approx(1 / 12 + 1 / 11)

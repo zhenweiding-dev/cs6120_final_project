@@ -59,6 +59,8 @@ For development: the API and the web page run in two terminals.
 | Format | `uv run ruff format` |
 | Start the API (needs the chunks) | `uv run --group ml --env-file .env uvicorn sfcode.api.app:create_app --factory` |
 | Start the web page (in a second terminal, while the API runs) | `uv run --group ui streamlit run src/sfcode/ui/app.py` |
+| Evaluate one retriever (`bm25`, `dense`, `hybrid`, `bm25-rerank`, `hybrid-rerank`) | `uv run --env-file .env --group ml python -m sfcode.eval.retrieval --retriever hybrid --questions data/eval/model_questions` |
+| Retrieval ablation with latency (GPU; on the HPC see `hpc/README.md`) | `uv run --env-file .env --group ml python -m sfcode.eval.ablation --questions data/eval/model_questions data/eval/studio_style_questions.jsonl data/eval/studio_questions.jsonl` |
 
 ## Layout
 
@@ -85,12 +87,13 @@ src/sfcode/
   retrieval/
     base.py                Hit, the Retriever interface and the text every method indexes
     bm25.py                keyword retrieval
-    dense.py               bge-m3 vectors searched in a local Qdrant index (build/qdrant)
+    dense.py               bge-m3 vectors from build/qdrant, searched in memory
     hybrid.py              hybrid retrieval (BM25 + vectors) and reranking
   generation/
     answer.py              answer one question from its retrieved chunks, with citations
   eval/
     retrieval.py           scores a retrieval method on a question file or folder
+    ablation.py            all retrieval methods and settings, with nDCG, intervals and latency
     answer.py              checks the answers to a question file and prepares their judging
   api/
     app.py                 POST /ask: answer, citations, refused, notes and the cited chunks;
@@ -100,6 +103,7 @@ src/sfcode/
                            source in a popup, fixed notes show under the answer, and a flag
                            under each reply sends a wrong-answer report
     style.css              styles of the chat page and the popups
+hpc/                       Slurm jobs for the school HPC (vectors, retrieval ablation)
 tests/
 ```
 
