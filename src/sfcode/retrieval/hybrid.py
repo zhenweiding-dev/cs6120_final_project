@@ -5,14 +5,20 @@
   and cosine similarities are on different scales and cannot be added.
 - ``RerankRetriever`` takes the top ``CANDIDATES`` hits of any retriever and orders them
   again with a cross-encoder, which reads the query and each chunk's ``index_text``
-  together. BM25 + rerank and hybrid + rerank are both this class with a different base.
+  together. BM25, dense and hybrid + rerank are all this class with a different base.
+  With ``base_weight`` above 0 it also counts each hit's rank in the base retriever
+  (``rerank_order``): for a dense base, ``DENSE_WEIGHT`` ranks the right chunk first more
+  often at no extra cost (ndcg@10 +0.006 on the model questions, +0.034 on the studio
+  questions; build/eval/fusion 2026-12-04, chosen on the model questions only).
 
-All four methods of the ablation (BM25, dense, hybrid, hybrid + rerank) implement
-``Retriever.search``, so evaluation swaps them by changing one argument.
+All methods of the ablation implement ``Retriever.search``, so evaluation swaps them by
+changing one argument.
 
 Reranker: ``BAAI/bge-reranker-v2-m3``, built on bge-m3 like the dense vectors. Its inputs
 are cut at ``MAX_LENGTH`` tokens: with 1024-token chunks the longest ``index_text`` is
-1,356 tokens, so the 512 tokens of most rerankers would cut off the end of the text.
+1,356 tokens, so the 512 tokens of most rerankers would cut off the end of the text. On a
+CUDA GPU it runs in float16, which the GPU's tensor cores compute several times faster than
+float32 (2.0 s for 50 candidates on a V100 in float32, build/eval/ablation 2026-12-04).
 """
 
 from __future__ import annotations
@@ -28,7 +34,12 @@ RRF_K = 60  # the usual constant from Cormack et al. (2009); larger flattens ran
 CANDIDATES = 50  # hits taken from each retriever before fusing, and before reranking
 RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 MAX_LENGTH = 1536  # tokens of query + chunk text the reranker reads (todo.md, 11-15)
-BATCH_SIZE = 16  # pairs scored at once; 50 pairs of up to 1,536 tokens fit an A100 easily
+# pairs scored at once: the 50 candidates of a query in one batch. The library sorts the pairs
+# by length first, so long and short texts are not padded to the same length.
+BATCH_SIZE = 64
+# rerank + base fusion: 1 / (FUSION_K + rerank rank) + weight / (FUSION_K + base rank)
+FUSION_K = 10
+DENSE_WEIGHT = 0.25  # the weight for a dense base; tuned on dense only, not on BM25 or hybrid
 
 # scores (query, texts) -> one relevance score per text, higher is more relevant
 type Scorer = Callable[[str, Sequence[str]], Sequence[float]]
@@ -77,15 +88,20 @@ class RerankRetriever:
         chunks: Mapping[str, Chunk],
         depth: int = CANDIDATES,
         scorer: Scorer | None = None,
+        base_weight: float = 0.0,
+        fusion_k: int = FUSION_K,
     ) -> None:
         """``chunks`` maps every chunk id the base can return to its chunk.
 
         ``scorer`` defaults to the bge reranker; tests pass a plain function instead.
+        ``base_weight`` and ``fusion_k`` are those of ``rerank_order``; 0 is the reranker alone.
         """
         self._base = base
         self._chunks = chunks
         self._depth = depth
         self._scorer = scorer or rerank_scores
+        self._base_weight = base_weight
+        self._fusion_k = fusion_k
 
     def search(self, query: str, k: int, groups: Sequence[str] | None = None) -> list[Hit]:
         """Return up to ``k`` hits, best first, scored by the reranker."""
@@ -93,22 +109,55 @@ class RerankRetriever:
         if not candidates:
             return []
         texts = [index_text(self._chunks[hit.chunk_id]) for hit in candidates]
-        scores = self._scorer(query, texts)
-        hits = [
-            Hit(hit.chunk_id, float(score)) for hit, score in zip(candidates, scores, strict=True)
-        ]
-        # stable sort: equal reranker scores keep the base retriever's order
-        hits.sort(key=attrgetter("score"), reverse=True)
-        return hits[:k]
+        values = self._scorer(query, texts)
+        ids = [hit.chunk_id for hit in candidates]
+        scores = {c: float(v) for c, v in zip(ids, values, strict=True)}
+        order = rerank_order(ids, scores, self._base_weight, self._fusion_k)
+        return [Hit(chunk_id, score) for chunk_id, score in order[:k]]
+
+
+def rerank_order(
+    base_ids: Sequence[str],
+    scores: Mapping[str, float],
+    base_weight: float = 0.0,
+    k: int = FUSION_K,
+) -> list[tuple[str, float]]:
+    """Order ``base_ids`` (best first in the base retriever) by reranker ``scores``.
+
+    With ``base_weight`` 0 the score is the reranker's; ties keep the base order. Otherwise
+    each chunk scores ``1 / (k + rerank rank) + base_weight / (k + base rank)``, ranks
+    1-based, a weighted reciprocal rank fusion of the two orders; ties keep the rerank order.
+    """
+    # stable sort: equal reranker scores keep the base retriever's order
+    by_rerank = sorted(base_ids, key=lambda c: scores[c], reverse=True)
+    if base_weight == 0:
+        return [(c, scores[c]) for c in by_rerank]
+    base_rank = {c: rank for rank, c in enumerate(base_ids, start=1)}
+    fused = [
+        (c, 1 / (k + rank) + base_weight / (k + base_rank[c]))
+        for rank, c in enumerate(by_rerank, start=1)
+    ]
+    fused.sort(key=lambda item: item[1], reverse=True)
+    return fused
+
+
+def rerank_dtype() -> str:
+    """The precision the reranker runs in: float16 on a CUDA GPU, float32 elsewhere."""
+    import torch
+
+    return "float16" if torch.cuda.is_available() else "float32"
 
 
 @cache
 def _load_reranker():
     """Load here to avoid importing sentence-transformers at module import time and failing CI."""
+    import torch
     from sentence_transformers import CrossEncoder
 
-    # device: CUDA on the HPC, Apple's MPS on a Mac, else the CPU; chosen by the library
-    return CrossEncoder(RERANK_MODEL, max_length=MAX_LENGTH)
+    # device: CUDA on the HPC, Apple's MPS on a Mac, else the CPU; chosen by the library.
+    # float16 only on CUDA: a CPU computes it slowly, and MPS was not measured.
+    dtype = torch.float16 if rerank_dtype() == "float16" else torch.float32
+    return CrossEncoder(RERANK_MODEL, max_length=MAX_LENGTH, model_kwargs={"torch_dtype": dtype})
 
 
 def rerank_scores(query: str, texts: Sequence[str]) -> list[float]:

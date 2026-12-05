@@ -8,7 +8,16 @@ downloaded.
 import pytest
 
 from sfcode.retrieval.base import Hit
-from sfcode.retrieval.hybrid import RRF_K, HybridRetriever, RerankRetriever, rerank_scores, rrf
+from sfcode.retrieval.hybrid import (
+    DENSE_WEIGHT,
+    FUSION_K,
+    RRF_K,
+    HybridRetriever,
+    RerankRetriever,
+    rerank_order,
+    rerank_scores,
+    rrf,
+)
 from sfcode.schema import Chunk, Citation
 
 CITATION = Citation(url="https://example.org/sample.pdf#page=1", pdf_page=1, printed_page=None)
@@ -139,3 +148,29 @@ def test_hybrid_passes_its_rrf_k_to_the_fusion():
     hits = HybridRetriever([first, second], rrf_k=10).search("q", 3)
     assert hits[0].chunk_id == "b"
     assert hits[0].score == pytest.approx(1 / 12 + 1 / 11)
+
+
+def test_rerank_order_weighs_in_the_base_rank():
+    base_ids = ["a", "b", "c"]  # base order
+    scores = {"a": 0.1, "b": 0.9, "c": 0.5}  # reranker order: b, c, a
+    assert rerank_order(base_ids, scores) == [("b", 0.9), ("c", 0.5), ("a", 0.1)]
+    # k=1, weight 1: b = 1/2 + 1/3, c = 1/3 + 1/4, a = 1/4 + 1/2
+    order = rerank_order(base_ids, scores, base_weight=1.0, k=1)
+    assert [c for c, _ in order] == ["b", "a", "c"]
+    assert order[0][1] == pytest.approx(1 / 2 + 1 / 3)
+
+
+def test_rerank_with_base_weight_matches_the_fusion_sweep():
+    from sfcode.eval.fusion import Fusion, fused
+
+    ids = list(CHUNKS)
+    values = {"G04.1:1011.5.2:0": 0.2, "G04.1:1011.6:0": 0.9, "G04.1:1012.2:0": 0.5}
+    reranker = RerankRetriever(
+        Stub(ids),
+        CHUNKS,
+        scorer=lambda q, texts: [values[c] for c in ids],  # the base returns ids in order
+        base_weight=DENSE_WEIGHT,
+        fusion_k=FUSION_K,
+    )
+    got = [hit.chunk_id for hit in reranker.search("q", k=3)]
+    assert got == fused(ids, values, Fusion("rrf", DENSE_WEIGHT, FUSION_K))

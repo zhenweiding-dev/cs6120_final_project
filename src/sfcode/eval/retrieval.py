@@ -30,7 +30,7 @@ from sfcode.retrieval.bm25 import BM25Retriever
 from sfcode.schema import Chunk, load_chunks
 
 K = 10  # every metric looks at the top 10 hits
-RETRIEVERS = ("bm25", "dense", "hybrid", "bm25-rerank", "hybrid-rerank")
+RETRIEVERS = ("bm25", "dense", "hybrid", "bm25-rerank", "dense-rerank", "hybrid-rerank")
 METRICS = ("recall@1", "recall@5", "recall@10", "mrr@10", "coverage@10")
 STATUSES = ("scored", "gold_not_in_chunks", "refuse")
 _PART = re.compile(r"\d+|[A-Za-z]+")  # one run of digits or one run of letters
@@ -186,6 +186,8 @@ def _make_retriever(name: str, chunks: Mapping[str, Chunk], build_dir: Path) -> 
     dense = DenseRetriever(build_dir / "qdrant")  # the folder `dense index` writes
     if name == "dense":
         return dense
+    if name == "dense-rerank":
+        return RerankRetriever(dense, chunks)
     hybrid = HybridRetriever([bm25, dense])
     if name == "hybrid":
         return hybrid
