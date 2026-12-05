@@ -209,11 +209,12 @@ def test_the_sheet_hides_the_verdicts_and_agreement_compares_them(tmp_path):
     assert write_sheet(results, CHUNKS, sheet) == 2
     with sheet.open(encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f))
-    assert rows[0]["supported"] == ""
+    assert (rows[0]["scorer"], rows[0]["question_id"], rows[0]["sentence_no"]) == ("1", "Q1", "1")
+    assert rows[0]["supported_yes_no"] == ""
     assert rows[0]["sources"].startswith("[1] Sample Code > 1020.5 Title\nDead ends")
 
-    rows[0]["supported"] = "yes"  # the judge said yes
-    rows[1]["supported"] = "yes"  # the judge said no
+    rows[0]["supported_yes_no"] = "yes"
+    rows[1]["supported_yes_no"] = "yes"
     with sheet.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0].keys())
         writer.writeheader()
