@@ -10,8 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 from openai import APITimeoutError
 
-from sfcode.api.app import create_app, placeholder_answer
+from sfcode.api import app as api_app
+from sfcode.api.app import create_app, default_retriever, placeholder_answer
 from sfcode.config import load_settings
+from sfcode.retrieval.bm25 import BM25Retriever
+from sfcode.retrieval.hybrid import RerankRetriever
 from sfcode.schema import Chunk, Citation, load_chunks
 
 
@@ -84,6 +87,14 @@ def test_model_timeout_gives_504_and_a_message():
     response = TestClient(create_app(CHUNKS, generate=slow)).post("/ask", json={"question": "q"})
     assert response.status_code == 504
     assert "too long" in response.json()["detail"]
+
+
+def test_reranks_only_with_a_gpu(monkeypatch, tmp_path):
+    no_index = tmp_path / "qdrant"  # missing, so the base is BM25
+    monkeypatch.setattr(api_app, "has_gpu", lambda: True)
+    assert isinstance(default_retriever(CHUNKS, no_index), RerankRetriever)
+    monkeypatch.setattr(api_app, "has_gpu", lambda: False)
+    assert isinstance(default_retriever(CHUNKS, no_index), BM25Retriever)
 
 
 def test_real_chunks():

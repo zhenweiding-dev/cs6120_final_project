@@ -10,6 +10,8 @@ This is the only module that reads environment variables; everything else receiv
   ``http://<host>:8000/v1``. No default.
 - ``LLM_MODEL``: name of the model served there. No default.
 - ``LLM_API_KEY``: key for that endpoint. Default ``EMPTY``, for a server without a key.
+- ``API_URL``: address of the API that the web page asks. Default ``http://localhost:8000``,
+  the API on the same machine; Docker Compose sets it to the API's container.
 
 An empty value counts as unset.
 
@@ -26,6 +28,7 @@ from pathlib import Path
 DEFAULT_DATA_DIR = "./data"
 DEFAULT_CHUNKS_DIR = "./build/chunks"
 DEFAULT_LLM_API_KEY = "EMPTY"
+DEFAULT_API_URL = "http://localhost:8000"
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,7 @@ class Settings:
     llm_base_url: str | None = None  # LLM_BASE_URL
     llm_model: str | None = None  # LLM_MODEL
     llm_api_key: str = DEFAULT_LLM_API_KEY  # LLM_API_KEY
+    api_url: str = DEFAULT_API_URL  # API_URL
 
 
 def load_settings() -> Settings:
@@ -45,6 +49,7 @@ def load_settings() -> Settings:
         llm_base_url=_env_text("LLM_BASE_URL"),
         llm_model=_env_text("LLM_MODEL"),
         llm_api_key=_env_text("LLM_API_KEY") or DEFAULT_LLM_API_KEY,
+        api_url=_env_text("API_URL") or DEFAULT_API_URL,
     )
 
 

@@ -1,0 +1,43 @@
+# The API and the web page, from one image. Start both from the repository root:
+#
+#     docker compose up --build
+#
+# then open http://localhost:8501. On a machine with an NVIDIA GPU, add compose.gpu.yaml so the
+# API reranks: docker compose -f compose.yaml -f compose.gpu.yaml up --build
+
+x-image: &image
+  build: .
+  image: sfcode
+
+services:
+  api:
+    <<: *image
+    command: uvicorn sfcode.api.app:create_app --factory --host 0.0.0.0 --port 8000
+    env_file: .env  # LLM_BASE_URL, LLM_MODEL and LLM_API_KEY of the model server
+    environment:
+      CHUNKS_DIR: build/chunks  # the mounted folder below, whatever .env says
+      HF_HOME: /models  # where the embedding and reranker models are downloaded
+    volumes:
+      - ./build:/app/build  # chunks, vector index (qdrant/); feedback.jsonl is written here
+      - models:/models  # kept between restarts, so the models download once
+    extra_hosts:
+      - host.docker.internal:host-gateway  # a model server on this machine, on Linux too
+    restart: unless-stopped
+    # no published port: only the web page talks to the API, and a model server on the
+    # same machine may already use port 8000
+
+  ui:
+    <<: *image
+    command: >-
+      streamlit run src/sfcode/ui/app.py --server.address 0.0.0.0 --server.port 8501
+      --client.toolbarMode minimal --browser.gatherUsageStats false
+    environment:
+      API_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  models:

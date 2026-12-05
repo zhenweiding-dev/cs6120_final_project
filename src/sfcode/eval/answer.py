@@ -19,7 +19,8 @@ The checks of one answer, ``None`` where a check does not apply:
 - ``answered``: a question whose gold is in the chunks is not refused.
 
 Two scores: ``gold_coverage``, the share of gold entries the answer cites, and
-``faithfulness``, the share of sentences the judge finds in their cited sources.
+``faithfulness``, the share of sentences the judge finds in their cited sources. The summary
+also gives the median and longest time an answer took.
 """
 
 from __future__ import annotations
@@ -29,9 +30,11 @@ import csv
 import json
 import random
 import re
+import statistics
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from sfcode.config import load_settings
@@ -42,6 +45,7 @@ from sfcode.schema import Chunk, load_chunks
 
 CHECKS = ("sections_exist", "cites_gold", "refused_correctly", "answered")
 SCORES = ("gold_coverage", "faithfulness")
+TIMES = ("seconds_median", "seconds_max")
 TASKS_PER_AGENT = 5
 SHEET_SIZE = 30  # answers people score, 10 each
 SCORERS = 3
@@ -116,8 +120,10 @@ def evaluate(
         if not gold:
             result["status"] = "refuse"
 
+        start = perf_counter()
         reply = answer_question(question["question"])
         result.update(reply)
+        result["seconds"] = round(perf_counter() - start, 2)
         if result["status"] == "refuse":
             result["refused_correctly"] = reply["refused"]
         else:
@@ -177,7 +183,7 @@ def _has_section(number: str, numbers: Sequence[str]) -> bool:
 
 
 def summarize(results: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Per type and overall: the number of questions, then the mean of each check and score."""
+    """Per type and overall: the question count, the mean of each check and score, and times."""
     names = ["all"]
     for result in results:
         if result["type"] not in names:
@@ -197,6 +203,15 @@ def summarize(results: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             row[key] = None
             if values:
                 row[key] = sum(values) / len(values)
+        times = []
+        for result in group:
+            if result.get("seconds") is not None:  # skipped questions, and older results files
+                times.append(result["seconds"])
+        row["seconds_median"] = None
+        row["seconds_max"] = None
+        if times:
+            row["seconds_median"] = statistics.median(times)
+            row["seconds_max"] = max(times)
         summary[name] = row
     return summary
 
@@ -322,8 +337,8 @@ def agreement(results: Sequence[dict[str, Any]], sheet: Path) -> tuple[int, int]
 
 
 def _print_summary(summary: dict[str, dict[str, Any]]) -> None:
-    """Print one row per type: the question count, then the means with 3 decimals."""
-    columns = ("questions", *CHECKS, *SCORES)
+    """Print one row per type: the question count, then the means and times with 3 decimals."""
+    columns = ("questions", *CHECKS, *SCORES, *TIMES)
     header = f"{'type':<16}"
     for column in columns:
         header += f"{column:>{len(column) + 2}}"

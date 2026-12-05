@@ -1,0 +1,14 @@
+# Gives the API the machine's NVIDIA GPUs, so it reranks the retrieved chunks. Add it after
+# compose.yaml on a machine with the NVIDIA Container Toolkit:
+#
+#     docker compose -f compose.yaml -f compose.gpu.yaml up --build
+
+services:
+  api:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
