@@ -13,8 +13,8 @@ from openai import APITimeoutError
 from sfcode.api import app as api_app
 from sfcode.api.app import create_app, default_retriever, placeholder_answer
 from sfcode.config import load_settings
-from sfcode.retrieval.bm25 import BM25Retriever
-from sfcode.retrieval.hybrid import RerankRetriever
+from sfcode.eval.retrieval import _make_retriever
+from sfcode.retrieval import dense
 from sfcode.schema import Chunk, Citation, load_chunks
 
 
@@ -89,12 +89,24 @@ def test_model_timeout_gives_504_and_a_message():
     assert "too long" in response.json()["detail"]
 
 
-def test_reranks_only_with_a_gpu(monkeypatch, tmp_path):
-    no_index = tmp_path / "qdrant"  # missing, so the base is BM25
+def test_api_does_not_start_without_the_vector_index(tmp_path, caplog):
+    with pytest.raises(SystemExit):
+        default_retriever(CHUNKS, tmp_path / "qdrant")
+    assert "dense index" in caplog.text  # the log says how to build it
+
+
+def test_retrieval_is_the_evaluated_one_with_and_without_a_gpu(monkeypatch, tmp_path):
+    (tmp_path / "qdrant").mkdir()
+    # stand-in for the vectors: returns the folder it is given, so no ml group or real index
+    monkeypatch.setattr(dense, "DenseRetriever", lambda path: path)
     monkeypatch.setattr(api_app, "has_gpu", lambda: True)
-    assert isinstance(default_retriever(CHUNKS, no_index), RerankRetriever)
+    system = default_retriever(CHUNKS, tmp_path / "qdrant")
+    evaluated = _make_retriever("dense-rerank-fusion", CHUNKS, tmp_path)
+    # vars: an object's attributes, so the base, scorer, weight and depth must all match
+    assert (type(system), vars(system)) == (type(evaluated), vars(evaluated))
     monkeypatch.setattr(api_app, "has_gpu", lambda: False)
-    assert isinstance(default_retriever(CHUNKS, no_index), BM25Retriever)
+    no_gpu = default_retriever(CHUNKS, tmp_path / "qdrant")
+    assert no_gpu == _make_retriever("dense", CHUNKS, tmp_path)  # the stand-in, not wrapped
 
 
 def test_real_chunks():
