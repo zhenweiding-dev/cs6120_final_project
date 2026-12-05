@@ -4,7 +4,8 @@ import csv
 import json
 
 import httpx2
-from openai import APITimeoutError
+import pytest
+from openai import APIConnectionError, APITimeoutError, BadRequestError
 
 from sfcode.eval import answer as eval_answer
 from sfcode.eval.answer import agreement, evaluate, read_verdicts, write_sheet, write_tasks
@@ -83,6 +84,9 @@ VERDICTS = [
 ]
 
 
+MODEL_URL = "http://model/v1"
+
+
 def fake_answer(question):
     for entry in QUESTIONS:
         if entry["question"] == question:
@@ -133,22 +137,27 @@ def test_the_summary_gives_the_median_and_longest_answer_time(monkeypatch):
     assert summary["lookup"]["seconds_median"] == 3.0  # Q1 and Q2; Q4 is skipped, not answered
 
 
-def test_a_timed_out_question_is_counted_as_an_error_and_the_rest_are_scored():
-    def slow_model_on_q2(question):
+def test_a_question_the_model_fails_on_is_counted_as_an_error_and_the_rest_are_scored():
+    def failing_model(question):
+        request = httpx2.Request("POST", MODEL_URL)
+        if question == QUESTIONS[0]["question"]:  # a prompt longer than the model takes
+            response = httpx2.Response(400, request=request)
+            raise BadRequestError("too long", response=response, body=None)
         if question == QUESTIONS[1]["question"]:
-            raise APITimeoutError(request=httpx2.Request("POST", "http://model/v1"))
+            raise APITimeoutError(request=request)
         return fake_answer(question)
 
-    summary, results = evaluate(QUESTIONS, CHUNKS, slow_model_on_q2)
+    summary, results = evaluate(QUESTIONS, CHUNKS, failing_model)
 
+    assert (results[0]["status"], results[0]["error"]) == ("error", "status 400")
     assert (results[1]["status"], results[1]["error"]) == ("error", "timeout")
     assert results[1]["answered"] is None  # left out of the checks
-    assert results[2]["refused_correctly"] is True  # Q3 still runs after it
-    assert summary["all"]["errors"] == 1
-    assert summary["all"]["answered"] == 1.0  # Q1 only
+    assert results[2]["refused_correctly"] is True  # Q3 still runs after them
+    assert summary["all"]["errors"] == 2
 
 
-def test_run_names_the_results_file_after_the_model(tmp_path, monkeypatch):
+def run_command(tmp_path, monkeypatch, model):
+    """Run ``run`` on QUESTIONS with ``model`` answering; results go to tmp_path / "eval"."""
     questions = tmp_path / "sample.jsonl"
     lines = []
     for question in QUESTIONS:
@@ -159,18 +168,35 @@ def test_run_names_the_results_file_after_the_model(tmp_path, monkeypatch):
         return CHUNKS
 
     def answer_with(question, retriever, chunks):
-        return fake_answer(question)
+        return model(question)
 
-    monkeypatch.setenv("CHUNKS_DIR", str(tmp_path / "chunks"))  # results go to tmp_path / "eval"
+    monkeypatch.setenv("CHUNKS_DIR", str(tmp_path / "chunks"))
     monkeypatch.setenv("LLM_MODEL", "google/gemma-4-12B-it")
     monkeypatch.setattr(eval_answer, "load_chunks", load_test_chunks)
     monkeypatch.setattr(eval_answer, "answer", answer_with)
-
     eval_answer.main(["run", "--questions", str(questions)])
+
+
+def test_run_names_the_results_file_after_the_model(tmp_path, monkeypatch):
+    run_command(tmp_path, monkeypatch, fake_answer)
 
     results = tmp_path / "eval" / "answers_bm25_gemma-4-12B-it_sample.json"
     assert len(json.loads(results.read_text(encoding="utf-8"))) == 4
     assert (tmp_path / "eval" / "judge_bm25_gemma-4-12B-it_sample" / "Q1.txt").exists()
+
+
+def test_run_keeps_the_earlier_results_when_the_model_is_down(tmp_path, monkeypatch):
+    def model_down(question):
+        raise APIConnectionError(request=httpx2.Request("POST", MODEL_URL))
+
+    earlier = tmp_path / "eval" / "answers_bm25_gemma-4-12B-it_sample.json"
+    earlier.parent.mkdir()
+    earlier.write_text("[]", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        run_command(tmp_path, monkeypatch, model_down)
+
+    assert earlier.read_text(encoding="utf-8") == "[]"
 
 
 def test_a_subsection_kept_in_the_text_counts_as_existing():
