@@ -59,7 +59,7 @@ For development: the API and the web page run in two terminals.
 | Format | `uv run ruff format` |
 | Start the API (needs the chunks) | `uv run --group ml --env-file .env uvicorn sfcode.api.app:create_app --factory` |
 | Start the web page (in a second terminal, while the API runs) | `uv run --group ui streamlit run src/sfcode/ui/app.py` |
-| Evaluate one retriever (`bm25`, `dense`, `hybrid`, `bm25-rerank`, `dense-rerank`, `hybrid-rerank`) | `uv run --env-file .env --group ml python -m sfcode.eval.retrieval --retriever hybrid --questions data/eval/model_questions` |
+| Evaluate one retriever (`bm25`, `dense`, `hybrid`, `bm25-rerank`, `dense-rerank`, `hybrid-rerank`, `dense-rerank-fusion`) | `uv run --env-file .env --group ml python -m sfcode.eval.retrieval --retriever hybrid --questions data/eval/model_questions` |
 | Retrieval ablation with latency (GPU; on the HPC see `hpc/README.md`) | `uv run --env-file .env --group ml python -m sfcode.eval.ablation --questions data/eval/model_questions data/eval/studio_style_questions.jsonl data/eval/studio_questions.jsonl` |
 | Rerank + dense fusion sweep (after the ablation, no GPU) | `uv run --env-file .env python -m sfcode.eval.fusion --questions data/eval/model_questions data/eval/studio_style_questions.jsonl data/eval/studio_questions.jsonl` |
 
