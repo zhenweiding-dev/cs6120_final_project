@@ -53,7 +53,15 @@ TIMES = ("seconds_median", "seconds_max")
 TASKS_PER_AGENT = 5
 SHEET_SIZE = 30  # answers people score, 10 each
 SCORERS = 3
-_SHEET_COLUMNS = ("id", "sentence", "scorer", "question", "text", "sources", "supported")
+_SHEET_COLUMNS = (
+    "scorer",
+    "question_id",
+    "question",
+    "sentence_no",
+    "answer_sentence",
+    "sources",
+    "supported_yes_no",
+)
 
 # "Section 1011.5.2", "Sec. 134(c)(1)", "§ 11B-404.2"; not "Table 9"
 _SECTION = re.compile(r"(?:\bSections?|\bSec\.|§+)\s*(\d[\dA-Za-z.()\-]*[\dA-Za-z)])")
@@ -69,6 +77,19 @@ cited sources do not state is not supported.
 - A rewording counts, and so does simple arithmetic on the sources' numbers.
 - A sentence that cites no source is not supported, and neither is one that is only partly in \
 its sources."""
+
+_SHEET_GUIDE = """Score only the rows whose scorer is your number. Each row is one sentence of an \
+answer:
+
+- question_id, question: the question that was asked; judge by the sources only, as the judge does.
+- sentence_no: which sentence of the answer this is.
+- answer_sentence: the sentence to score.
+- sources: the sources the sentence cites, as the model saw them.
+- supported_yes_no: write yes if its sources state everything it says, no otherwise.
+
+The rules the judge follows:
+
+"""
 
 _TASK = """{instructions}
 
@@ -325,7 +346,7 @@ def write_sheet(results: Sequence[dict[str, Any]], chunks: Mapping[str, Chunk], 
                         sources.append(f"[{number}] {index_text(chunk)}")
                 cited = "\n\n".join(sources)
                 writer.writerow(
-                    (result["id"], n, scorer, result["question"], verdict["sentence"], cited, "")
+                    (scorer, result["id"], result["question"], n, verdict["sentence"], cited, "")
                 )
                 rows += 1
     return rows
@@ -334,7 +355,7 @@ def write_sheet(results: Sequence[dict[str, Any]], chunks: Mapping[str, Chunk], 
 def agreement(results: Sequence[dict[str, Any]], sheet: Path) -> tuple[int, int]:
     """Count the scored sentences of ``sheet`` and how many of them the judge scored alike.
 
-    A person writes ``yes`` or ``no`` under ``supported``; rows left blank are skipped.
+    A person writes ``yes`` or ``no`` under ``supported_yes_no``; rows left blank are skipped.
     """
     verdicts = {}
     for result in results:
@@ -344,11 +365,11 @@ def agreement(results: Sequence[dict[str, Any]], sheet: Path) -> tuple[int, int]
     scored = 0
     with sheet.open(encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
-            person = row["supported"].strip().lower()
+            person = row["supported_yes_no"].strip().lower()
             if person not in ("yes", "no"):
                 continue
             scored += 1
-            if verdicts[(row["id"], int(row["sentence"]))] == (person == "yes"):
+            if verdicts[(row["question_id"], int(row["sentence_no"]))] == (person == "yes"):
                 same += 1
     return same, scored
 
@@ -430,7 +451,7 @@ def main(argv: list[str] | None = None) -> None:
         sheet_file = args.results.with_name(f"sheet_{args.results.stem}.csv")
         rows = write_sheet(results, chunks, sheet_file)
         guide_file = sheet_file.with_suffix(".txt")
-        guide_file.write_text(_JUDGE_INSTRUCTIONS + "\n", encoding="utf-8")
+        guide_file.write_text(_SHEET_GUIDE + _JUDGE_INSTRUCTIONS + "\n", encoding="utf-8")
         print(f"Wrote {rows} sentences to {sheet_file}; the scoring guide is {guide_file}")
         return
     same, total = agreement(results, args.sheet)
