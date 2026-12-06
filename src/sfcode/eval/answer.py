@@ -32,7 +32,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from openai import APIConnectionError, APITimeoutError
+from openai import APIConnectionError, APIStatusError, APITimeoutError
 
 from sfcode.config import load_settings
 from sfcode.eval.retrieval import (
@@ -118,8 +118,8 @@ def evaluate(
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Answer and check every question; return the summary and one result each.
 
-    A question whose gold is in none of the chunks is skipped; one whose model call times out
-    or cannot connect is marked as an error. Neither is checked.
+    A question whose gold is in none of the chunks is skipped; one whose model call times out,
+    cannot connect or gets an error status is marked as an error. Neither is checked.
     """
     numbers = _section_numbers(chunks)
     results = []
@@ -153,6 +153,8 @@ def evaluate(
             result["error"] = "timeout"
         except APIConnectionError:
             result["error"] = "connection"
+        except APIStatusError as error:  # 400 when the prompt is longer than the model takes
+            result["error"] = f"status {error.status_code}"
         if "error" in result:
             result["status"] = "error"
             results.append(result)
@@ -426,6 +428,13 @@ def main(argv: list[str] | None = None) -> None:
             retriever.search(questions[0]["question"], 1)  # loads the models before the timing
         summary, results = evaluate(questions, chunks, answer_question)
         _print_summary(summary)
+        skipped = 0
+        for result in results:
+            if result["status"] == "gold_not_in_chunks":
+                skipped += 1
+        failed = summary["all"]["errors"]
+        if failed and failed + skipped == len(results):  # keeps an earlier file of the same name
+            raise SystemExit("Every answer failed, so nothing was written. Is the model running?")
         name = f"answers_{args.retriever}"
         if settings.llm_model:
             name += "_" + settings.llm_model.split("/")[-1]  # google/gemma-4 -> gemma-4
