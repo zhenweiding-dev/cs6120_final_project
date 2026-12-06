@@ -16,7 +16,7 @@ from sfcode.config import load_settings
 from sfcode.retrieval.base import Retriever, index_text
 from sfcode.schema import Chunk
 
-K = 5  # chunks given to the model
+K = 8  # chunks given to the model; 8 answered best of 5, 6, 8 and 10
 EXTRA = 3  # chunks added after the retrieved ones
 _EXTRA_TOKENS = 2048  # tokens of the added chunks together, at most
 _MAX_TOKENS = 800  # longest answer the model may write
