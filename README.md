@@ -102,9 +102,11 @@ src/sfcode/
                            POST /feedback: appends wrong-answer reports to build/feedback.jsonl
   ui/
     app.py                 Streamlit chat page; each source number (❶) in a reply opens its
-                           source in a popup, fixed notes show under the answer, and a flag
-                           under each reply sends a wrong-answer report
+                           source in a popup, fixed notes show under the answer, a ⋯ menu at
+                           the end of each reply sends a wrong-answer report, and a "Try
+                           asking" box above the input holds example questions
     style.css              styles of the chat page and the popups
+    cubes.svg              one tile of the faint cube pattern behind the chat
 hpc/                       Slurm jobs for the school HPC (vectors, retrieval ablation, fusion)
 tests/
 ```
