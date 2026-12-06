@@ -1,8 +1,15 @@
-"""Tests for the page's HTML helpers: list levels, tables, citation buttons and notes."""
+"""Tests for the page's helpers: list levels, tables, citation buttons, notes and examples."""
 
 import re
 
-from sfcode.ui.app import answer_markdown, list_levels, notes_html, text_html
+from sfcode.ui import app
+from sfcode.ui.app import (
+    answer_markdown,
+    list_levels,
+    notes_html,
+    shown_presets,
+    text_html,
+)
 
 
 def test_text_html_nests_sub_items_and_draws_tables():
@@ -39,3 +46,13 @@ def test_notes_start_with_buttons_for_their_sources():
         "</div></div>"
     )
     assert notes_html({}, "m1") == ""  # no notes, nothing under the answer
+
+
+def test_other_questions_go_through_every_example_and_wrap_round(monkeypatch):
+    # monkeypatch.setattr: replace a module value for this test only
+    monkeypatch.setattr(app, "PER_BATCH", 4)
+    monkeypatch.setattr(app, "PRESETS", [f"q{i}" for i in range(9)])
+    batches = [shown_presets(batch) for batch in range(3)]
+    assert batches == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 0, 1, 2]]  # wraps back to the start
+    monkeypatch.setattr(app, "PRESETS", ["q0", "q1"])
+    assert shown_presets(0) == [0, 1]  # fewer examples than a group: each shown once

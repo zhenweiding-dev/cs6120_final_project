@@ -9,16 +9,19 @@ Each question is sent alone: one retrieval and one answer, without the earlier q
 The answer is shown as Markdown, with each ``[n]`` drawn as a circled number (❶) and any
 fixed notes under it. A source opens in a popup built from plain HTML and the
 browser's ``popover`` attribute, because Streamlit's own dialogs only open from buttons,
-which cannot sit inside text. Under each reply, a flag button opens a dialog for reporting a
-wrong answer. The page runs no JavaScript.
+which cannot sit inside text. At the end of each reply, a ``⋯`` menu opens a dialog for
+reporting a wrong answer. Above the input, a "Try asking" box lists example questions.
+Behind the chat, cubes.svg repeats as a faint pattern. The page runs no JavaScript.
 """
 
 from __future__ import annotations
 
 import html
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from sfcode.config import load_settings
 
@@ -26,6 +29,22 @@ API_URL = load_settings().api_url  # http://localhost:8000 unless API_URL is set
 TIMEOUT = 120  # seconds; a model answer can take a while
 START_API = "uv run --env-file .env uvicorn sfcode.api.app:create_app --factory"
 STYLE_FILE = Path(__file__).with_name("style.css")  # style.css next to this file
+CUBES_FILE = Path(__file__).with_name("cubes.svg")  # the background pattern, one tile
+TITLE = "SF Building Code Assistant"
+REFUSED = "The indexed documents do not hold enough evidence to answer this question."
+# example questions in the "Try asking" box, PER_BATCH at a time; "Other questions" shows the next
+PRESETS = [
+    "Can I build a backyard shed to hide from my kids, without a permit?",
+    "How tall can my backyard fence be before I need a permit in San Francisco?",
+    "How big does my bedroom window need to be so I can climb out in a fire?",
+    "What's the best burrito in the Mission?",
+    "Can I keep chickens on my roof deck?",
+    "I keep hitting my head. What's the minimum ceiling height for a bedroom?",
+    "How steep can a wheelchair ramp be?",
+    "Does a new house in San Francisco need to be ready for an electric car charger?",
+    "How tall can my house be in an RH-2 district?",
+]
+PER_BATCH = 4
 
 # a list marker followed by whitespace: "•", "o", "-", "1.", "a.", "iv.", "(a)", "(iv)", "(1)"
 # (?=\s) checks for the whitespace without consuming it; the text after it is sliced off
@@ -334,56 +353,167 @@ def error_detail(response: Any) -> str | None:
     return detail if isinstance(detail, str) else None
 
 
+def shown_presets(batch: int) -> list[int]:
+    """Return the indexes in ``PRESETS`` of the ``batch``-th group, wrapping round to the start.
+
+    A group never holds a question twice, so each button can be keyed by its question.
+    """
+    start = batch * PER_BATCH
+    # %: wrap past the last question back to the first
+    return [(start + i) % len(PRESETS) for i in range(min(PER_BATCH, len(PRESETS)))]
+
+
+def add_turn(question: str) -> None:
+    """Save a question with no reply yet, and close the "Try asking" box.
+
+    Both callers are callbacks, which Streamlit runs before the page reruns, so a click that
+    interrupts the page cannot drop the question.
+    """
+    import streamlit as st
+
+    st.session_state.setdefault("turns", []).append({"question": question, "reply": None})
+    st.session_state["presets"] = False  # the box's open state, under its key
+
+
+def save_typed() -> None:
+    """Save the question typed into the chat input, unless it is only spaces and line breaks."""
+    import streamlit as st
+
+    question = st.session_state["typed"]  # the chat input's value, under its key
+    if question and question.strip():
+        add_turn(question)
+
+
+def next_batch() -> None:
+    """Show the next group of example questions."""
+    import streamlit as st
+
+    st.session_state["batch"] = st.session_state.get("batch", 0) + 1
+
+
+def presets_box(empty: bool) -> None:
+    """Draw the "Try asking" box above the chat input, open on an empty page.
+
+    style.css lets the open box grow upward over the chat, so the chat does not move.
+    """
+    import streamlit as st
+
+    with st.bottom:  # the bar at the bottom of the page that holds the chat input
+        # on_change="rerun" makes the box keep its open state under its key, so code can close it
+        box = st.expander(
+            "Try asking",
+            expanded=empty,
+            icon=":material/lightbulb:",
+            key="presets",
+            on_change="rerun",
+        )
+        with box:
+            for i in shown_presets(st.session_state.get("batch", 0)):
+                # keyed by the question, so a click that lands just as the group changes still
+                # asks the question that was clicked; args: what on_click is called with
+                st.button(
+                    PRESETS[i],
+                    key=f"ask-{i}",
+                    on_click=add_turn,
+                    args=(PRESETS[i],),
+                    type="tertiary",
+                )
+            st.button(
+                "Other questions",
+                icon=":material/refresh:",
+                key="refresh",
+                on_click=next_batch,
+                type="tertiary",
+            )
+
+
 def show_reply(reply: dict[str, Any], key: str, question: str) -> None:
-    """Draw one reply and its action bar; ``key`` keeps popup ids and buttons unique."""
+    """Draw one reply with a ``⋯`` menu at its end; ``key`` keeps popup ids and buttons unique."""
     import streamlit as st
 
     if "error" in reply:
         st.error(reply["error"])
         return
-    if reply["refused"]:
-        st.warning("The indexed documents do not hold enough evidence to answer this question.")
-    else:
-        notes = notes_html(reply, key)
-        st.markdown(answer_markdown(reply, key) + "\n\n" + notes, unsafe_allow_html=True)
+    # the reply and its menu side by side, the menu level with the reply's last line
+    row = st.container(horizontal=True, wrap=False, vertical_alignment="bottom", key=f"row-{key}")
+    with row:
+        if reply["refused"]:
+            st.warning(REFUSED)
+        else:
+            notes = notes_html(reply, key)
+            st.markdown(answer_markdown(reply, key) + "\n\n" + notes, unsafe_allow_html=True)
+        # a menu button returns the picked option once, then None on later reruns
+        picked = st.menu_button(
+            "",
+            ["Report a wrong answer"],
+            icon=":material/more_horiz:",
+            type="tertiary",
+            key=f"more-{key}",
+        )
+    if not reply["refused"]:
         sources = reply["sources"]
         st.html("".join(popup_html(f"{key}-{n}", n, s) for n, s in enumerate(sources, start=1)))
-    if st.button(
-        "", icon=":material/flag:", key=f"flag-{key}", type="tertiary", help="Report a wrong answer"
-    ):
+    if picked:
         report_dialog(question, reply)
 
 
+def wait_for_reply(turn: dict[str, Any]) -> dict[str, Any]:
+    """Wait for the API's reply to one question, sent earlier by the tab's worker."""
+    try:
+        return turn["future"].result()  # result(): block until the request is done
+    except Exception as error:  # a bug, not an API error; show it once, not on every rerun
+        return {"error": f"The page failed to get an answer: {error!r}."}
+
+
 def main() -> None:
-    """Draw the chat; Streamlit runs this again after every new question."""
+    """Draw the chat; Streamlit runs this again after every click and every new question."""
     import streamlit as st
 
     # the tab icon is a Material icon, which the browser loads from Google's font servers
-    st.set_page_config(page_title="SF Building Code Assistant", page_icon=":material/text_compare:")
-    st.html(f"<style>{STYLE_FILE.read_text(encoding='utf-8')}</style>")
+    st.set_page_config(page_title=TITLE, page_icon=":material/text_compare:")
+    # the pattern goes in as a data URL; quote() percent-encodes its "<" and ">", since st.html
+    # drops a style block that holds anything like a tag
+    cubes = quote(CUBES_FILE.read_text(encoding="utf-8"))
+    style = STYLE_FILE.read_text(encoding="utf-8")
+    st.html(f'<style>:root {{ --cubes: url("data:image/svg+xml,{cubes}"); }} {style}</style>')
     if st.session_state.pop("report_sent", False):  # pop: read the flag and remove it
         st.toast("Thanks, the report was saved.")
-    st.title("SF Building Code Assistant")
-    # session_state keeps the chat between reruns, one list per browser tab
-    messages = st.session_state.setdefault("messages", [])
-    for i, message in enumerate(messages):
-        with st.chat_message(message["role"]):
-            if message["role"] == "user":
-                st.markdown(message["content"])
-            else:
-                show_reply(message["content"], key=f"m{i}", question=messages[i - 1]["content"])
-
-    question = st.chat_input("Ask anything about SF and California building codes")
-    if not question or not question.strip():  # nothing, or only spaces and line breaks
-        return
-    with st.chat_message("user"):
-        st.markdown(question)
-    with st.chat_message("assistant"):
-        with st.spinner("Searching and answering..."):
-            reply = ask_api(question)
-        show_reply(reply, key=f"m{len(messages) + 1}", question=question)  # index once appended
-    messages.append({"role": "user", "content": question})
-    messages.append({"role": "assistant", "content": reply})
+    # two titles: a slim bar stuck to the top, under a big title that covers it at first;
+    # style.css shows the big one at the top of the page and the bar once the chat is scrolled
+    with st.container(key="headbar"):
+        st.markdown(f"**{TITLE}**")
+    with st.container(key="headbig"):
+        st.title(TITLE)
+    # session_state keeps the chat between reruns, one list per browser tab;
+    # each turn is {"question": ..., "reply": None until the API answers}
+    turns = st.session_state.setdefault("turns", [])
+    presets_box(empty=not turns)
+    st.chat_input(
+        "Ask anything about SF and California building codes", key="typed", on_submit=save_typed
+    )
+    # one worker per tab sends its questions one at a time, in order; a click reruns the page
+    # at once, and the request keeps running, so the rerun waits for it instead of asking again
+    if "pool" not in st.session_state:
+        st.session_state["pool"] = ThreadPoolExecutor(max_workers=1)
+    for turn in turns:
+        if turn["reply"] is None and "future" not in turn:
+            turn["future"] = st.session_state["pool"].submit(ask_api, turn["question"])
+    # every question first, each with an empty reply box, so a question asked while another is
+    # answered shows at once; then fill the boxes in order, waiting where a reply is not back
+    boxes = []
+    for turn in turns:
+        with st.chat_message("user"):
+            st.markdown(turn["question"])
+        boxes.append(st.chat_message("assistant"))
+    for i, (turn, box) in enumerate(zip(turns, boxes, strict=True)):
+        with box:
+            if turn["reply"] is None:
+                with st.spinner("Searching and answering..."):
+                    turn["reply"] = wait_for_reply(turn)
+            try:
+                show_reply(turn["reply"], key=f"m{i}", question=turn["question"])
+            except Exception as error:  # a reply the page cannot draw; the others still show
+                st.error(f"The page could not show this reply: {error!r}.")
 
 
 if __name__ == "__main__":  # true when Streamlit runs this file as the page

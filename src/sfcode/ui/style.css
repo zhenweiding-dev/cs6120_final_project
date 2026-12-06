@@ -11,6 +11,8 @@
   --link: #1a73e8;
   --send-bg: #3d3b39;
   --send-fg: #fff;
+  --page-bg: #fff;  /* Streamlit's page background, which it does not expose as a variable */
+  --cube-line: rgba(74, 74, 74, 0.1);  /* the background pattern's lines */
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -22,6 +24,8 @@
     --link: #7ab4ff;
     --send-bg: #d6d3cf;
     --send-fg: #1f1e1c;
+    --page-bg: rgb(23, 22, 20);
+    --cube-line: rgba(216, 214, 210, 0.13);
   }
   .pop::backdrop { background: rgba(0, 0, 0, 0.4) !important; }
 }
@@ -142,10 +146,90 @@
   padding-right: 0;
 }
 
-/* flag button under a reply (its container gets the class st-key-flag- plus the message id):
-   a grey square right under the answer, with a light background on hover instead of red */
-[class*="st-key-flag-"] { margin-top: -24px; }  /* cancel the gaps around the hidden popups */
-[class*="st-key-flag-"] button {
+/* faint cubes behind the chat: a layer of the line color, cut to the shape of cubes.svg (app.py
+   passes it in as --cubes), so one drawing serves both color schemes. The page's bars and boxes
+   have solid backgrounds and cover it */
+[data-testid="stApp"]::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: var(--cube-line);
+  -webkit-mask: var(--cubes) repeat;  /* Safari before 15.4 knows only the prefixed name */
+  mask: var(--cubes) repeat;
+  pointer-events: none;
+}
+
+/* the two titles. The slim bar sticks to the top; the big title is pulled up over it (the
+   bar's 64px, its 1px line and the 1rem gap between blocks) and covers it at first. Each sits in
+   a wrapper of its own height, so the wrapper is what sticks and what gets the background */
+[data-testid="stLayoutWrapper"]:has(> .st-key-headbar) {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  margin-top: -5rem;  /* up into Streamlit's empty space above the page */
+  background: var(--page-bg);
+  /* the shadow and the border image reach sideways across the window; clip-path cuts what
+     would spill up or down. Neither makes the page scroll sideways */
+  box-shadow: 0 0 0 100vmax var(--page-bg);
+  clip-path: inset(0 -100vmax);
+  border-bottom: 1px solid transparent;
+  border-image: linear-gradient(var(--line), var(--line)) 0 0 1 0 / 0 0 1px 0 / 0 100vmax;
+}
+/* Streamlit's own top bar (its menu, when the toolbar is shown) is white and on top of
+   everything; see-through, it leaves the slim bar visible under the menu */
+[data-testid="stHeader"] { background: transparent !important; }
+/* the wrapper is a column flexbox, which sizes the bar by flex-basis, not height */
+.st-key-headbar { flex: 0 0 64px !important; justify-content: center; }
+.st-key-headbar p { font-size: 1.15rem; margin: 0 !important; }
+[data-testid="stLayoutWrapper"]:has(> .st-key-headbig) {
+  position: relative;
+  z-index: 101;
+  margin-top: calc(-65px - 1rem);
+  background: var(--page-bg);
+  box-shadow: 0 0 0 100vmax var(--page-bg);
+  clip-path: inset(0 -100vmax);
+}
+.st-key-headbig { padding-top: 5rem; }  /* the big title where Streamlit puts a title */
+/* where the browser can tie an animation to scrolling: at the top of the page, or with nothing
+   to scroll, only the big title shows; scrolled even 1px, the bar shows and the big title goes.
+   With nothing to scroll no keyframe applies, so the bar is hidden by default; the big title then
+   need not cover it, and lets the pattern show through. Other browsers keep the cover: the bar
+   shows once the big title has scrolled past it */
+@supports (animation-timeline: scroll()) {
+  @keyframes show-when-scrolled {
+    from { opacity: 0; visibility: hidden; }
+    to { opacity: 1; visibility: visible; }
+  }
+  @keyframes hide-when-scrolled { from { opacity: 1; } to { opacity: 0; } }
+  [data-testid="stLayoutWrapper"]:has(> .st-key-headbar) {
+    opacity: 0;  /* opacity, unlike visibility, cannot be undone by the blocks inside */
+    visibility: hidden;
+    animation: show-when-scrolled steps(1, end) both;
+    animation-timeline: scroll(nearest block);  /* after the shorthand, which resets it */
+    animation-range: 0px 1px;
+  }
+  [data-testid="stLayoutWrapper"]:has(> .st-key-headbig) {
+    background: transparent;
+    box-shadow: none;
+    animation: hide-when-scrolled steps(1, end) both;
+    animation-timeline: scroll(nearest block);
+    animation-range: 0px 1px;
+  }
+}
+
+/* a reply and its menu in one row (the row's class is st-key-row- plus the message id).
+   Streamlit lets a row scroll, and the reply's bottom margin overflows it, so show it whole */
+[class*="st-key-row-"] { overflow: visible !important; }
+/* the reply takes the rest of the row, so the menu sits at the right even after a short reply */
+[class*="st-key-row-"] > [data-testid="stElementContainer"]:first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+/* the menu button: grey dots, no dropdown arrow, a light background on hover instead of red */
+[class*="st-key-more-"] [data-testid="stMenuButtonButton"] div[aria-hidden="true"] {
+  display: none;
+}
+[class*="st-key-more-"] button {
   color: var(--muted) !important;
   width: 28px;
   height: 28px;
@@ -154,12 +238,43 @@
   border-radius: 6px;
   justify-content: center;
 }
-[class*="st-key-flag-"] button:hover {
+[class*="st-key-more-"] button:hover {
   color: var(--pop-fg) !important;
   background: rgba(128, 128, 128, 0.15) !important;
 }
-[class*="st-key-flag-"] button:focus,
-[class*="st-key-flag-"] button:focus-visible {
+
+/* the "Try asking" box keeps its closed height in the bottom bar and, open, grows upward over
+   the chat, so opening it neither moves the chat nor makes the bar jump */
+.st-key-presets { position: relative; height: 40px; }
+.st-key-presets [data-testid="stExpander"] {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1000;
+}
+.st-key-presets details { background: var(--page-bg); }
+.st-key-presets details[open] { box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12); }
+.st-key-presets summary { color: var(--muted) !important; }
+/* its questions as grey bubbles like the reader's own, on the left; its refresh link in grey */
+[data-testid="stVerticalBlock"]:has(> [class*="st-key-ask-"]) { gap: 0.5rem; }
+[class*="st-key-ask-"] button {
+  background: rgba(128, 128, 128, 0.12) !important;
+  border-radius: 18px;
+  padding: 6px 14px !important;
+  min-height: 0 !important;
+  color: var(--pop-fg) !important;
+  text-align: left;
+}
+[class*="st-key-ask-"] button:hover { background: rgba(128, 128, 128, 0.22) !important; }
+.st-key-refresh button { color: var(--muted) !important; padding: 4px 8px !important; }
+.st-key-refresh button:hover { color: var(--pop-fg) !important; }
+
+/* buttons of the menu, the box and its questions: no red focus ring after a click */
+[class*="st-key-more-"] button:focus,
+[class*="st-key-ask-"] button:focus,
+.st-key-refresh button:focus,
+.st-key-presets summary:focus-visible {
   box-shadow: none !important;
   outline: none !important;
 }
