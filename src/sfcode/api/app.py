@@ -15,13 +15,16 @@ At startup the API picks what it can run. Retrieval is dense, reranked with the 
 added (``dense-rerank-fusion`` in ``sfcode.eval.retrieval``) when a CUDA GPU is available,
 and dense alone otherwise; both read the vector index (``build/qdrant``), so the API does not
 start without it. Answers come from the model when ``LLM_BASE_URL`` and ``LLM_MODEL`` are
-set, a placeholder otherwise. Both choices are logged.
+set, a placeholder otherwise. Both choices are logged. Questions asked at the same time are
+answered one after another: the retrieval models share the GPU with the model server, and
+several questions at once can run it out of memory.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -156,6 +159,7 @@ def create_app(
         feedback_file = settings.chunks_dir.parent / "feedback.jsonl"  # ./build/feedback.jsonl
     if generate is None:
         generate = default_generate(settings)
+    one_at_a_time = threading.Lock()  # each request runs in its own thread; they wait here
     app = FastAPI(title="sfcode")
 
     # the decorator registers ask() as the handler of POST /ask
@@ -163,7 +167,8 @@ def create_app(
     def ask(request: Question) -> Answer:
         """Answer one question; a model that fails gets a 502 or 504 the page can show."""
         try:
-            result = generate(request.question, retriever, chunks)
+            with one_at_a_time:  # with: takes the lock and gives it back even if answering fails
+                result = generate(request.question, retriever, chunks)
         except APITimeoutError as error:  # a subclass of APIConnectionError, so caught first
             raise HTTPException(504, "The model took too long to answer. Try again.") from error
         except APIConnectionError as error:

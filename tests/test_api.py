@@ -4,6 +4,8 @@ Every test passes the placeholder (or a stand-in) as the answer function, so non
 """
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx2
 import pytest
@@ -87,6 +89,25 @@ def test_model_timeout_gives_504_and_a_message():
     response = TestClient(create_app(CHUNKS, generate=slow)).post("/ask", json={"question": "q"})
     assert response.status_code == 504
     assert "too long" in response.json()["detail"]
+
+
+def test_questions_asked_at_once_are_answered_one_at_a_time():
+    running = most = 0
+
+    def counting(question, retriever, chunks):
+        """Stand-in answer function that records the most answers being written at once."""
+        nonlocal running, most  # nonlocal: change the test's variables, not new local ones
+        running += 1
+        most = max(most, running)
+        time.sleep(0.2)  # long enough for the other requests to arrive meanwhile
+        running -= 1
+        return {"answer": "", "citations": [], "refused": True}
+
+    api = TestClient(create_app(CHUNKS, generate=counting))
+    with ThreadPoolExecutor(max_workers=4) as pool:  # four readers ask at the same moment
+        codes = list(pool.map(lambda q: api.post("/ask", json={"question": q}).status_code, "abcd"))
+    assert codes == [200] * 4
+    assert most == 1
 
 
 def test_api_does_not_start_without_the_vector_index(tmp_path, caplog):
