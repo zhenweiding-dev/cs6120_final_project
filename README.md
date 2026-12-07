@@ -16,31 +16,34 @@ NVIDIA Container Toolkit):
 
    ```bash
    pip install vllm==0.34.0
-   vllm serve google/gemma-4-12B-it-qat-w4a16-ct --max-model-len 32768 --gpu-memory-utilization 0.7 \
+   vllm serve google/gemma-4-12B-it-qat-w4a16-ct --max-model-len 32768 --gpu-memory-utilization 0.62 \
      --default-chat-template-kwargs '{"enable_thinking": false}'
    ```
 
-   `--gpu-memory-utilization 0.7` leaves about 6 GB of the GPU for the API's embedding and
-   reranking models.
+   `--gpu-memory-utilization 0.62` leaves about 8 GB of the GPU for the API's embedding and
+   reranking models, enough to answer three questions at once.
 
 2. In a second terminal, from the repository root:
 
    ```bash
    tar -xzf sfcode-data-2026-12-04.tar.gz  # the data package: creates build/chunks and build/qdrant
-   cp .env.example .env                    # then set the two values below
+   cp .env.example .env                    # then set the three values below
    docker compose -f compose.yaml -f compose.gpu.yaml up --build  # then open http://localhost:8501
    ```
 
    ```
    LLM_BASE_URL=http://host.docker.internal:8000/v1
    LLM_MODEL=google/gemma-4-12B-it-qat-w4a16-ct
+   MAX_CONCURRENT_QUESTIONS=3
    ```
 
 The first build takes about 20 minutes. For about 30 seconds after a start the page says
 "No API" while the API loads, and the first question takes about a minute while the
-embedding and reranking models download. Without a GPU, `docker compose up --build` runs the
-API with vector search only, and with `LLM_BASE_URL` empty the replies are placeholders;
-`docker compose logs api` says what the API runs without.
+embedding and reranking models download. With more than three questions at once, the others
+wait for a turn, and after 60 seconds the page says other questions are being answered.
+Without a GPU, `docker compose up --build` runs the API with vector search only, and with
+`LLM_BASE_URL` empty the replies are placeholders; `docker compose logs api` says what the
+API runs without.
 
 ## Data
 

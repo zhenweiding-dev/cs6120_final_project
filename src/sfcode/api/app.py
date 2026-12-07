@@ -16,12 +16,18 @@ added (``dense-rerank-fusion`` in ``sfcode.eval.retrieval``) when a CUDA GPU is 
 and dense alone otherwise; both read the vector index (``build/qdrant``), so the API does not
 start without it. Answers come from the model when ``LLM_BASE_URL`` and ``LLM_MODEL`` are
 set, a placeholder otherwise. Both choices are logged.
+
+At most ``MAX_CONCURRENT_QUESTIONS`` questions (default 1) are answered at the same time,
+since the retrieval models share the GPU with the model server; the others wait up to a
+minute for a turn, then get a 503. A question that runs the GPU out of memory gets a 503 too,
+and the next question runs as usual.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,7 +44,18 @@ from sfcode.retrieval.bm25 import BM25Retriever
 from sfcode.retrieval.hybrid import DENSE_WEIGHT, RerankRetriever
 from sfcode.schema import Chunk, chunk_to_dict, load_chunks
 
+try:
+    from torch import OutOfMemoryError  # ml group, so it is missing in CI and in a plain `uv sync`
+except ImportError:
+
+    class OutOfMemoryError(Exception):
+        """Stand-in for torch's error: without torch there is no GPU to run out of."""
+
+
 K = 5  # chunks the placeholder lists
+# seconds a question waits for a turn; with 8 questions at once the slowest reply came after
+# 90 s, before the page gives up at 120
+WAIT = 60
 # uvicorn prints this logger's messages, so the choices show in the API's terminal
 _log = logging.getLogger("uvicorn.error")
 
@@ -119,6 +136,15 @@ def default_retriever(chunks: Mapping[str, Chunk], qdrant_path: Path) -> Retriev
     return RerankRetriever(dense, chunks, base_weight=DENSE_WEIGHT)
 
 
+def free_gpu_cache() -> None:
+    """Give back the GPU memory PyTorch keeps cached but unused, after a question runs out."""
+    try:
+        import torch  # ml group, so it is missing in CI and in a plain `uv sync`
+    except ImportError:
+        return
+    torch.cuda.empty_cache()  # does nothing when CUDA was never used
+
+
 def has_gpu() -> bool:
     """Return True when torch is installed and sees a CUDA GPU."""
     try:
@@ -156,12 +182,16 @@ def create_app(
         feedback_file = settings.chunks_dir.parent / "feedback.jsonl"  # ./build/feedback.jsonl
     if generate is None:
         generate = default_generate(settings)
+    # each request runs in its own thread; the ones over the limit wait here for a turn
+    turns = threading.BoundedSemaphore(settings.max_concurrent_questions)
     app = FastAPI(title="sfcode")
 
     # the decorator registers ask() as the handler of POST /ask
     @app.post("/ask")
     def ask(request: Question) -> Answer:
-        """Answer one question; a model that fails gets a 502 or 504 the page can show."""
+        """Answer one question when a turn is free; failures get a status the page can show."""
+        if not turns.acquire(timeout=WAIT):  # False when no turn came within WAIT seconds
+            raise HTTPException(503, "Other questions are being answered. Try again in a minute.")
         try:
             result = generate(request.question, retriever, chunks)
         except APITimeoutError as error:  # a subclass of APIConnectionError, so caught first
@@ -171,6 +201,12 @@ def create_app(
             raise HTTPException(502, detail) from error
         except APIError as error:  # the model server answered with an error
             raise HTTPException(502, f"The model server returned an error: {error}") from error
+        except OutOfMemoryError as error:
+            free_gpu_cache()
+            _log.warning("Out of GPU memory: %s", error)
+            raise HTTPException(503, "The server ran out of GPU memory. Try again.") from error
+        finally:  # runs whether the answer worked or failed, so the turn is always given back
+            turns.release()
         sources = [chunk_to_dict(chunks[chunk_id]) for chunk_id in result["citations"]]
         return Answer(**result, sources=sources)  # **: unpack the dict into keyword arguments
 
